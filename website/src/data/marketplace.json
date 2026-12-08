@@ -148,12 +148,12 @@
       "name": "repo-docs",
       "category": "Documentation",
       "title": "Repo Docs Generator",
-      "description": "Generate and canonicalize repository harness docs: AGENTS.md maps, repo-local docs, quality-gate guidance, and minimal CLAUDE.md stubs.",
-      "version": "v0.1.5",
+      "description": "Generate, canonicalize, and unhobble repository harness docs: lean AGENTS.md maps, task-routed repo docs, quality-gate guidance, and minimal CLAUDE.md/GEMINI.md pointers.",
+      "version": "v0.2.0",
       "skills": [
         {
           "name": "repo-docs-generator",
-          "description": "Create or refresh AGENTS.md, README.md, CLAUDE.md pointers, and repository workflow docs."
+          "description": "Create, refresh, and unhobble AGENTS.md, README.md, CLAUDE.md/GEMINI.md pointers, and repo workflow docs."
         }
       ],
       "commands": ["generate", "canonicalize"]

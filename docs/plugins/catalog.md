@@ -352,13 +352,16 @@ when command files change.
     `plugins/pr-description-writer/skills/pr-description-writer`
   - Slash commands: `/pr-description-writer:write-pr`
 - `repo-docs`
-  - Purpose: generate and canonicalize repository harness docs.
+  - Purpose: generate, canonicalize, and unhobble repository harness docs.
   - Claude install: `claude plugin install repo-docs@diversiotech`
   - Skill path: `plugins/repo-docs/skills/repo-docs-generator`
   - Slash commands: `/repo-docs:generate`, `/repo-docs:canonicalize`
-  - Source-dated Astra guidance: short task routes, verified safe-action
-    permissions, and completion boundaries; shared docs remain model-neutral.
-    Canonicalize edits the requested path; `--dry-run` remains proposal-only.
+  - Source-dated cross-lab guidance (Anthropic Dec 2026, Google/DeepMind
+    Sep–Nov 2026, OpenAI Feb & Sep 2026): short task routes, unhobbling pass
+    to prune legacy scaffolding, `CLAUDE.md`/`GEMINI.md` pointer normalization,
+    verified safe-action permissions, and completion boundaries; shared docs
+    remain model-neutral. Canonicalize edits the requested path; `--dry-run`
+    remains proposal-only.
 - `visual-explainer`
   - Purpose: clear HTML explainers for plans, changes, diagrams, audits, and
     updates, with optional Diversio Internal Share publishing. Pages lead with

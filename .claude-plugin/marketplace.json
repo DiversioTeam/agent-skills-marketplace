@@ -159,14 +159,14 @@
     },
     {
       "name": "repo-docs",
-      "description": "Generate and canonicalize repository harness docs: short AGENTS.md maps, repo-local docs, quality-gate guidance, and minimal CLAUDE.md stubs.",
-      "version": "0.1.5",
+      "description": "Generate, canonicalize, and unhobble repository harness docs: lean AGENTS.md maps, task-routed repo docs, quality-gate guidance, and minimal CLAUDE.md/GEMINI.md pointers.",
+      "version": "0.2.0",
       "author": {
         "name": "Diversio Devs"
       },
       "source": "./plugins/repo-docs",
       "category": "documentation",
-      "keywords": ["documentation", "agents-md", "readme", "claude-md", "architecture", "quality-gates", "runbooks", "canonicalize", "harness"]
+      "keywords": ["documentation", "agents-md", "readme", "claude-md", "gemini-md", "architecture", "quality-gates", "runbooks", "canonicalize", "harness", "unhobbling"]
     },
     {
       "name": "visual-explainer",
