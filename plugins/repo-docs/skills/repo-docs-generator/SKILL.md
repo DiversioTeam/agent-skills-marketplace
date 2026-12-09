@@ -1,183 +1,111 @@
 ---
 name: repo-docs-generator
-description: "Create or refresh AGENTS.md, README.md, CLAUDE.md pointers, and repository workflow docs."
+description: "Create, refresh, and unhobble AGENTS.md, README.md, CLAUDE.md/GEMINI.md pointers, and repo workflow docs."
 allowed-tools: Bash Read Edit Write Grep Glob
 argument-hint: "[path] (e.g., /path/to/repo or . for current directory)"
 ---
 
-# Repository Documentation Generator Skill
+# Repository Documentation Generator
 
-Build repository docs as an engineering harness, not a prose dump.
+Build and maintain repository docs as a lean engineering harness for modern
+frontier agents—not a prose dump or an archive of old model workarounds.
 
-Use short, task-routed instructions and versioned repo-local detail. Read
-[model guidance](references/model-guidance.md) when generating or revising
-agent instructions: it records OpenAI's September 11, 2026 GPT-6 Astra guidance
-alongside the February harness-engineering article. Keep shared docs usable by
-other models; model-specific observations are not permission to weaken gates.
+Read [model guidance](references/model-guidance.md) when creating or revising
+agent instructions. It tracks source-dated guidance across Anthropic (Dec 2026),
+Google/DeepMind (Sep–Nov 2026), and OpenAI (Feb & Sep 2026). Keep generated
+shared docs model-neutral, and never relax safety or quality gates because newer
+models are more capable.
 
-## When to Use This Skill
+## When To Use
 
-- A repo has weak, stale, or missing agent-facing documentation.
-- `AGENTS.md` has become a long dumping ground instead of a navigation layer.
-- Engineers or agents keep rediscovering the same commands, constraints, or
-  failure modes.
-- You want to canonicalize `CLAUDE.md` into a minimal `@AGENTS.md` stub.
-- You want repo docs that improve execution speed, not just onboarding prose.
+- Creating missing agent-facing docs for a repository (`/repo-docs:generate`).
+- Refreshing stale commands, shrinking an overgrown `AGENTS.md`, or pruning
+  legacy model scaffolding across a repo (`/repo-docs:canonicalize`).
+- Normalizing `CLAUDE.md` (and any `GEMINI.md`) so `AGENTS.md` is the single
+  canonical entrypoint.
 
-## Core Model
+## Layered Model & Footprint
 
-Treat documentation as a layered harness:
+Choose the smallest layout the repo genuinely needs:
 
-1. `README.md` is human-first quickstart and orientation.
-2. `AGENTS.md` is the canonical agent entrypoint and routing map.
-3. Topic-specific docs under `docs/` (or an equivalent repo-local location)
-   hold the durable details.
-4. `CLAUDE.md` is a minimal pointer that sources `AGENTS.md`.
-5. Tooling and CI enforce the highest-value constraints mechanically.
+- **`README.md`** — human-first quickstart and orientation; preserve existing
+  content and add a short pointer to `AGENTS.md`.
+- **`AGENTS.md`** — canonical agent entrypoint: brief repo purpose, verified
+  commands, non-obvious gotchas, hard invariants (with *when* and *why*), task
+  routes to deeper docs, and verified completion/permission boundaries. Small
+  repos should fit roughly on one screen; do not treat length as completeness.
+- **`CLAUDE.md` (and `GEMINI.md` if present)** — zero unique rules. Keep
+  `CLAUDE.md` as a minimal `@AGENTS.md` stub. Because native Gemini tooling gives
+  `GEMINI.md` precedence over `AGENTS.md`, either remove redundant `GEMINI.md`
+  after merging valid rules into `AGENTS.md` or normalize it to `@AGENTS.md`.
+- **`docs/` (or existing repo equivalent)** — add focused topic docs
+  (`architecture/`, `quality/`, `runbooks/`, `specs/`, `plans/`) only when
+  stable detail warrants them. Respect existing doc hierarchies instead of
+  renaming them. Add subdirectory `AGENTS.md` files only where scope genuinely
+  diverges.
+- **Tooling & CI** — prefer mechanical enforcement (linters, wrappers, CI) over
+  repeating prose rules; report needed tooling upgrades as follow-ups unless
+  code/tooling changes were requested.
 
-Important nuance:
-- `AGENTS.md` is the canonical entrypoint.
-- The source of truth for a topic can live in a linked doc such as
-  `docs/quality/gates.md` or `docs/architecture/overview.md`.
-- `CLAUDE.md` must not carry unique behavioral rules.
+## Modes
 
-## Required Outcomes
+Load [the playbook](references/generate-and-canonicalize-playbook.md) for
+discovery commands, grep audits, and detailed steps; load
+[templates](references/templates.md) only when drafting new files.
 
-Within the requested scope, create or improve only the docs the repo needs:
+### Generate (`/repo-docs:generate [path]`)
 
-- `AGENTS.md`
-  - Short, scannable, and command-heavy.
-  - Explains what the repo is, where important docs live, how to run key
-    commands, and which constraints are non-negotiable.
-  - No minimum length; route by task rather than requiring all linked docs.
-- `README.md`
-  - Preserves human-authored content.
-  - Points readers to `AGENTS.md` and any major docs directories.
-- `CLAUDE.md`
-  - Minimal `@AGENTS.md` stub only.
-- `docs/` (or existing equivalent)
-  - Add or normalize topic-specific docs when the repo complexity warrants it.
-  - Prefer a few focused docs over one giant file.
+1. Inspect existing docs, manifests, wrappers, CI, pre-commit, and test
+   commands directly—never guess. For Python repos, detect the active type gate
+   in order: `ty`, then `pyright`, then `mypy` (unless repo docs/CI differ);
+   treat `ty` as mandatory when configured.
+2. Pick the smallest footprint (tiny: `README.md` + `AGENTS.md` + `CLAUDE.md`;
+   service/app or monorepo: add only warranted topic docs).
+3. Write concise, task-routed docs in the right layer, using judgment cues over
+   blanket style bans. For UI/frontend/diagram repos, link any visual preview or
+   screenshot checks.
+4. Verify all documented commands, relative links, and adjacent consistency, and
+   report any mechanical-enforcement follow-ups.
 
-## Generate Mode
+### Canonicalize (`/repo-docs:canonicalize [path] [--dry-run]`)
 
-Use `/repo-docs:generate` when creating or rebuilding the harness from scratch.
+1. Inspect actual repo tooling and CI before editing. Stay within the requested
+   path; `--dry-run` proposes changes without edits. An explicit canonicalize
+   request authorizes doc edits within that path—continue through verification
+   without per-file approval, asking only for consequential ambiguity,
+   conflicting policies, or scope expansion.
+2. Replace stale commands, wrappers, CI job names, and broken links with
+   verified current behavior.
+3. **Run the unhobbling pass** (see playbook and model guidance):
+   - Prune verification rituals ("double-check every step", redundant lookups),
+     per-step review loops, reasoning scaffolds (`<brainstorm>`, "think step by
+     step"), directory-tree dumps, stale append-only memory logs, duplicated
+     CLI/tool prose with brittle few-shot examples, generic encouragement, and
+     automatic pauses for verified-safe local work.
+   - Rewrite shouting boosters (`IMPORTANT`/`CRITICAL`/`MUST`), blanket
+     code-style bans, mandatory reading stacks, and mandatory sub-agent org
+     charts into plain *when/why* invariants, judgment cues, task routes, and
+     optional context-driven delegation.
+4. Relocate deep essays, runbooks, and plans out of `AGENTS.md` into focused
+   topic docs, and normalize `CLAUDE.md` (and any `GEMINI.md`).
+5. Preserve all real invariants intact: tenant isolation, privacy/secrets,
+   active type/lint/CI gates, exact-SHA release evidence, migration rollout
+   safety, and explicit consent for pushes, deploys, or destructive actions.
 
-### Generate Workflow
+## Non-Negotiable Boundaries
 
-1. Discover actual behavior
-   - Read existing `README.md`, `AGENTS.md`, `CLAUDE.md`, and any existing
-     `docs/` indexes first.
-   - Inspect manifests, wrappers, CI, pre-commit, scripts, Makefiles, and test
-     commands.
-   - Identify recurring failure modes, architectural boundaries, and the active
-     type gate (`ty`, then `pyright`, then `mypy`, unless repo docs/CI differ).
-
-2. Choose the smallest useful harness footprint
-   - Tiny repo: `README.md`, `AGENTS.md`, `CLAUDE.md` may be enough.
-   - Normal product repo: add focused docs for architecture, quality gates, and
-     runbooks.
-   - Complex monorepo: add per-domain docs and keep each `AGENTS.md` scoped to
-     its directory.
-
-3. Write docs in the right layer
-   - Put stable commands, navigation, and "where truth lives" in `AGENTS.md`.
-   - Put deep architecture, policies, plans, and runbooks in topic docs.
-   - Keep diagrams optional; include them only when they clarify boundaries or
-     flows better than prose and code references.
-
-4. Encode the harness gap
-   - If the repo repeatedly fails on the same issue, document the fix path and
-     recommend mechanical enforcement; add it only when tooling changes are in scope.
-   - Prefer wrapper commands, lint messages, CI checks, and dedicated docs over
-     repeating the same free-form instructions.
-
-## Canonicalize Mode
-
-Use `/repo-docs:canonicalize` when docs already exist but are stale or badly
-structured.
-
-### Canonicalize Goals
-
-- Shrink oversized `AGENTS.md` files into routing maps.
-- Move durable detail into focused repo-local docs.
-- Remove stale commands and replace them with current wrappers and gates.
-- Merge any valuable `CLAUDE.md` content into `AGENTS.md` or topic docs.
-- Normalize every `CLAUDE.md` to a minimal stub.
-
-### Canonicalize Rules
-
-1. Analyze the actual repo before changing docs.
-2. `--dry-run` inspects and proposes without edits. An explicit canonicalize
-   request authorizes docs edits within the supplied path; continue through
-   verification without another approval for each file. Ask before expanding
-   scope, deleting valuable content, or choosing between conflicting policies.
-3. Preserve valuable human-written content, but relocate it if it lives in the
-   wrong layer.
-4. Prefer `docs/quality/`, `docs/architecture/`, `docs/runbooks/`,
-   `docs/plans/`, or existing equivalents over bloating `AGENTS.md`.
-5. If `.pre-commit-config.*`, CI jobs, or wrappers define the real workflow,
-   those must be reflected in the docs.
-6. For Python repos, document the active type gate and treat `ty` as mandatory
-   when configured.
-7. Record recurring failure modes as explicit "golden rules" or gate docs.
-
-## Recommended Artifact Shapes
-
-Use the smallest structure that matches the repo:
-
-- Small repo
-  - `README.md`
-  - `AGENTS.md`
-  - `CLAUDE.md`
-- Medium repo
-  - `README.md`
-  - `AGENTS.md`
-  - `CLAUDE.md`
-  - `docs/architecture/overview.md`
-  - `docs/quality/gates.md`
-  - `docs/runbooks/development.md`
-- Complex repo or monorepo
-  - Top-level `README.md`, `AGENTS.md`, `CLAUDE.md`
-  - Per-domain docs such as `docs/architecture/`, `docs/quality/`,
-    `docs/runbooks/`, `docs/specs/`, `docs/plans/`
-  - Subdirectory `AGENTS.md` files only where scope genuinely diverges
-
-## What Good Output Looks Like
-
-The skill should optimize for:
-
-- Fast "first 5 minutes" comprehension by an agent.
-- Commands that actually work.
-- Clear doc routing instead of duplicated prose.
-- Explicit architectural boundaries and quality gates.
-- A place for plans, specs, and recurring lessons to accumulate in-repo.
-- Fewer rediscovered failures during later autonomous work.
-
-## Important Rules
-
-1. Read existing docs before writing anything.
-2. Do not treat a giant `AGENTS.md` as success.
-3. Preserve README content; enhance rather than replace.
-4. Keep `CLAUDE.md` as a pointer only.
-5. Prefer ASCII if you add diagrams.
-6. Never guess commands or tech stack details; verify them.
-7. If the repo already has a good docs hierarchy, improve it instead of
-   replacing it with your preferred layout.
-8. Document repeated review or lint failures where they belong. Propose
-   executable enforcement separately unless code/tooling changes were requested.
-9. Document commands from source, help, and configuration; do not execute
-   deploys, migrations, paid calls, or remote writes to verify documentation.
-   Describe safe local test permissions only after verifying fixture isolation,
-   credentials, network use, and cost. Unknown safety is not approval.
-10. Finish the requested docs, check links/commands and adjacent consistency,
-    and fix scope-related gaps. Preserve required gates, report unverified
-    commands and blockers, and do not commit, push, publish, or deploy unless
-    authorized.
+- **Verify before documenting:** read existing docs and config before writing;
+  never invent commands, flags, or tech-stack claims.
+- **No live side effects to prove docs:** document commands from source,
+  config, and `--help`—do not run deploys, migrations, paid calls, or remote
+  writes. Add a safe-action auto-run permission only after verifying the named
+  suite uses isolated local fixtures with no staging/prod access, live writes,
+  or paid calls.
+- **Complete cleanly:** finish the requested docs, verify links/commands and
+  cross-file consistency, label unexecuted commands honestly, and report
+  blockers. Do not commit, push, publish, or deploy unless authorized.
 
 ## Output Shape
-
-Report work in this structure:
 
 ```text
 ## Documentation Updated
@@ -189,27 +117,29 @@ Files updated:
 - AGENTS.md - [created/updated/trimmed]
 - README.md - [created/updated/preserved]
 - CLAUDE.md - [normalized]
+- GEMINI.md - [removed/normalized/not present]
 - docs/... - [created/updated as needed]
 
 Harness upgrades:
-- [commands documented]
-- [quality gates documented]
-- [architecture/runbook docs added]
-- [stale patterns removed]
+- [verified commands and quality gates updated]
+- [task routes and topic docs added or relocated]
+
+Scaffolding pruned:
+- [obsolete rules, boosters, rituals, folder dumps, or stale pointers removed]
 
 Open follow-ups:
-- [optional mechanical enforcement or missing docs]
+- [optional mechanical enforcement, behavioral checks, or missing docs]
 ```
 
 ## References
 
-Load only what you need:
+Load only what the task needs:
 
-- `references/model-guidance.md`
-  - Source-dated model observations, task routing, permissions, and completion.
-- `references/harness-principles.md`
-  - Core policy, migration heuristics, and harness design rules.
-- `references/generate-and-canonicalize-playbook.md`
-  - Discovery commands, canonicalization steps, and stale-pattern checks.
-- `references/templates.md`
-  - Templates for `AGENTS.md`, `CLAUDE.md`, `README.md`, and topic docs.
+- `references/model-guidance.md` — source-dated cross-lab guidance (Anthropic,
+  Google/DeepMind, OpenAI), anti-pattern pruning table, permissions, completion.
+- `references/harness-principles.md` — layered design, unhobbling heuristics,
+  mechanical enforcement, and review questions.
+- `references/generate-and-canonicalize-playbook.md` — discovery commands,
+  unhobbling grep audit, pointer normalization, and final checklist.
+- `references/templates.md` — lean templates for `AGENTS.md`, `CLAUDE.md`,
+  `README.md`, and topic docs.

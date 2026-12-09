@@ -1,5 +1,5 @@
 ---
-description: "Create repository docs and short agent instructions from verified code and tooling."
+description: "Create lean repository docs and agent instructions from verified code and tooling."
 ---
 
 Use the `repo-docs-generator` skill in **generate** mode with `$ARGUMENTS`.

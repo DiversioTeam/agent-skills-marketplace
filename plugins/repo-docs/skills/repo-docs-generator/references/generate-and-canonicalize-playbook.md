@@ -1,175 +1,196 @@
 # Generate And Canonicalize Playbook
 
-Use this file for command-heavy workflow details.
+Command-heavy discovery, canonicalization, and unhobbling audit procedures. For
+model observations and anti-pattern replacements, read
+[model guidance](model-guidance.md).
 
 ## Discovery Commands
 
-Prefer targeted, fast inspection over broad dumps:
+Inspect actual repo files and execution paths before editing anything:
 
 ```bash
 pwd
-rg --files -g 'README.md' -g 'AGENTS.md' -g 'CLAUDE.md' -g 'docs/**' | sort
+rg --files -g 'README.md' -g 'AGENTS.md' -g 'CLAUDE.md' -g 'GEMINI.md' -g 'docs/**' | sort
 rg --files -g 'package.json' -g 'pyproject.toml' -g 'go.mod' -g 'Cargo.toml' -g '*.tf' | sort
-rg --files -g '.pre-commit-config.*' -g '.github/workflows/**' -g 'Makefile' -g '.bin/**' -g 'scripts/**' | sort
-rg -n "ty|pyright|mypy|ruff|eslint|prettier|djlint|pytest|vitest|jest|terraform|uv run|poetry run|pip install" \
-  pyproject.toml package.json .pre-commit-config.yaml .pre-commit-config.yml .github/workflows Makefile scripts docs 2>/dev/null
+rg --files -g '.pre-commit-config.*' -g '.github/workflows/**' -g 'Makefile' -g 'justfile' -g '.local-ci.toml' -g '.bin/**' -g 'scripts/**' | sort
+rg -n "ty|pyright|mypy|ruff|eslint|prettier|djlint|pytest|vitest|jest|playwright|terraform|uv run|poetry run|pip install|pnpm|yarn" \
+  pyproject.toml package.json .pre-commit-config.yaml .pre-commit-config.yml .local-ci.toml .github/workflows Makefile justfile scripts docs 2>/dev/null
 ```
 
-Read existing entrypoints and the topic docs relevant to the requested scope
-before deciding to add more. Listing paths is not a requirement to load them
-all. For agent-instruction changes, use [model guidance](model-guidance.md).
+Listing paths is not a requirement to read every file; read entrypoints and only
+the topic docs relevant to the requested scope.
+
+### Verify Execution Paths & Type Gate
+
+Confirm directly from source, config, CI, and `--help` (never guess):
+
+- Package manager, runtime, and wrapper scripts (`.bin/*`, `make`, `just`,
+  `local-ci`, `scripts/*`).
+- Test suites—and before writing any safe-action auto-run permission, verify
+  whether the suite uses disposable local fixtures with no staging/prod access,
+  live writes, or paid calls.
+- Pre-commit hooks, CI job names, and deployment/release boundaries.
+- For Python repos, detect the active type gate in order unless repo docs/CI
+  explicitly differ: `ty`, then `pyright`, then `mypy`. Treat `ty` as mandatory
+  when configured via `pyproject.toml`, `ty.toml`, `.bin/ty`, CI, or pre-commit.
+- For frontend/UI/diagram repos, note any preview, screenshot, or visual-diff
+  commands that let agents inspect rendered outputs directly.
 
 ## Generate Workflow Details
 
-### 1. Inspect existing documentation
-
-Read:
-
-- `README.md`
-- `AGENTS.md`
-- `CLAUDE.md`
-- Existing doc indexes such as `docs/README.md`, `docs/architecture/`,
-  `runbooks/`, or `design/`
-
-Preserve valuable human-authored content. Re-home it when the layer is wrong.
-
-### 2. Inspect actual execution paths
-
-Verify:
-
-- Package manager and runtime commands
-- Wrapper scripts (`.bin/*`, `make`, `just`, `scripts/*`)
-- Test commands
-- Pre-commit hooks
-- CI jobs and job names
-- Deployment or release commands
-
-For Python repos, detect the active type gate in this order unless repo docs/CI
-explicitly differ:
-
-1. `ty`
-2. `pyright`
-3. `mypy`
-
-If `ty` is configured via `pyproject.toml`, `ty.toml`, `.bin/ty`, CI, or
-pre-commit, treat it as mandatory.
-
-### 3. Decide the harness footprint
-
-Use this rule of thumb:
-
-- Tiny repo
-  - Keep everything in `README.md` + short `AGENTS.md`
-- Service or app repo
-  - Add focused docs for architecture, quality gates, and development runbooks
-- Large or fast-changing repo
-  - Add docs for specs and plans as first-class artifacts
-
-### 4. Write the right documents
-
-Recommended content by file:
-
-- `README.md`
-  - Project purpose
-  - Quickstart
-  - Pointer to `AGENTS.md`
-- `AGENTS.md`
-  - Navigation map
-  - Commands
-  - Non-negotiable rules
-  - Links to deeper docs
-- `docs/architecture/overview.md`
-  - Components, boundaries, request/data flows, ownership seams
-- `docs/quality/gates.md`
-  - Pre-commit, CI, type gates, wrappers, recurring gotchas
-- `docs/runbooks/development.md`
-  - Local setup, common workflows, debugging
-- `docs/specs/`
-  - Behavior-defining specs
-- `docs/plans/`
-  - Execution plans, staged rollouts, migrations
-
-### 5. Validate before finishing
-
-Check:
-
-- All documented commands exist and are current.
-- The docs hierarchy is easy to navigate.
-- `AGENTS.md` is concise and mostly links outward.
-- `CLAUDE.md` contains no unique rules.
-- The docs mention repeated failure modes that would otherwise be rediscovered.
-- Reading routes name when a doc matters, rather than requiring every doc.
-- Safe-action permissions are verified; mandatory gates remain explicit.
-- Completion includes relevant verification, not arbitrary repeated passes.
-- Unexecuted commands are labeled; no live writes were used to prove docs.
+1. **Choose the smallest useful footprint:**
+   - Small repo: `README.md`, short `AGENTS.md` (aim for ~1 screen), `CLAUDE.md`.
+   - Service/app repo: add focused `docs/architecture/overview.md`,
+     `docs/quality/gates.md`, and `docs/runbooks/development.md` only where
+     stable detail warrants them.
+   - Complex repo/monorepo: add per-domain topic docs and subdirectory
+     `AGENTS.md` files only where rules genuinely diverge.
+2. **Draft in the right layer:**
+   - Preserve human-authored `README.md` content; add a pointer to `AGENTS.md`.
+   - Put only non-obvious gotchas, verified commands, real invariants (with
+     *when* and *why*), task routes, and completion/permission boundaries in
+     `AGENTS.md`. Skip directory trees and generic prose.
+   - Normalize `CLAUDE.md` to `@AGENTS.md` (and check any `GEMINI.md` per below).
+   - Put deep architecture, gate details, runbooks, specs, and plans in topic
+     docs linked by task route.
+3. **Validate before finishing:** run the Final Verification Checklist below.
 
 ## Canonicalize Workflow Details
 
-### 1. Find doc entrypoints within the requested path
+In monorepos, stay within the requested path and group by directory/scope; do
+not expand into sibling checkouts. `--dry-run` proposes changes without edits.
+An explicit canonicalize request authorizes docs edits within that path; ask
+only for consequential ambiguity, conflicting policies, or scope expansion—not
+for each file.
+
+### 1. Audit Stale Commands & Drift
+
+Check existing `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `README.md`, and relevant
+`docs/` against actual tooling and CI. Replace or remove:
+
+- Obsolete package/runtime commands (`pip install -r`, `poetry run`, raw
+  `python manage.py` or `pytest`, `yarn`/`npm` when `uv`, `.bin/*`, `just`, or
+  `pnpm` is the repo standard).
+- Retired local launch recipes, old CI job names, or outdated branch/release
+  workflows.
+- Broken relative links or references to deleted scripts and files.
+
+### 2. Audit & Prune Legacy Model Scaffolding (Unhobbling Pass)
+
+Scan agent-facing docs for patterns written for older models that now waste
+tokens or conflict with user intent:
 
 ```bash
-rg --files -g 'AGENTS.md' -g 'CLAUDE.md' -g 'README.md' -g 'docs/**' | sort
+rg -ni "(IMPORTANT|CRITICAL|MUST|ALWAYS|NEVER|be extra careful|double[- ]check|think step by step|<brainstorm>|think tool|read all .* before|always delegate)" \
+  AGENTS.md CLAUDE.md GEMINI.md docs/ 2>/dev/null
 ```
 
-In monorepos, group by directory and scope; do not expand into other checkouts.
-`--dry-run` produces a proposal without edits. Explicit canonicalization permits
-docs edits within that path, not code changes or removal of valuable content.
-Ask only for consequential ambiguity or expanded scope, not for each file.
+Review each hit carefully—do **not** blindly delete real safety boundaries.
+Instead apply this triage:
 
-### 2. Identify stale patterns
+- **Delete outright:**
+  - Verification rituals ("double-check your work", mandatory re-lookups after
+    writes, per-step/per-tool review loops).
+  - Reasoning scaffolds (`<brainstorm>` tags, "think step by step", dedicated
+    think-tool instructions).
+  - Directory-tree dumps, file-by-file inventories, and stale append-only
+    session/memory logs that duplicate what the agent can inspect directly.
+  - Duplicated CLI/tool prose that already lives in `--help` or schemas, and
+    verbose few-shot argument examples that narrow edge cases.
+  - Generic encouragement, model personas, or model-comparison essays.
+  - Automatic approval pauses for already-authorized, verified-safe local work.
+- **Rewrite cleanly:**
+  - Shouting boosters (`IMPORTANT:`, `CRITICAL:`, `MUST`) -> plain, direct rule
+    stating **when** it applies and **why** (drop the booster if no real
+    invariant backs it).
+  - Blanket code-style bans ("never write comments", "always follow steps 1..N")
+    -> **judgment cues** ("match surrounding style, naming, and comment
+    density") or goal + completion criteria, keeping ordered steps only when
+    ordering is a genuine invariant (e.g., migrations, releases).
+  - Mandatory sub-agent org charts ("always spawn specialist X") -> optional
+    guidance noting when context isolation or parallel slices actually help.
+  - "Read all docs before any edit" -> task-routed links ("Use X when changing
+    Y").
+  - Long prose UI/layout rules -> point to reference visuals or render/inspect
+    commands when available.
+- **Preserve intact (never weaken):**
+  - Tenant isolation, auth/privacy/secret boundaries, and security gates.
+  - Mandatory type gates (`ty` first when configured), pre-commit, and CI gates.
+  - Exact-SHA release evidence, migration rollout safety, and explicit human
+    consent for pushes, deploys, external publication, or destructive actions.
+  - Explicit interactive modes and user-requested checkpoints.
 
-Common stale patterns to remove:
+### 3. Split Oversized AGENTS.md Files
 
-- `pip install -r requirements.txt` when the repo uses `uv`
-- `poetry run ...` when the repo uses `uv run ...`
-- `python manage.py ...` when the repo standard is `.bin/django ...`
-- `pytest` when the repo standard is `.bin/pytest`
-- Outdated CI job names
-- Old branch or release workflows
+When `AGENTS.md` has grown into a handbook:
 
-### 3. Split giant AGENTS.md files
+- Keep short repo purpose, verified commands, non-obvious gotchas, hard
+  invariants (with *why*), task routes, and completion/permission boundaries in
+  `AGENTS.md`.
+- Relocate deep architecture to `docs/architecture/`, gate details and failure
+  modes to `docs/quality/`, long runbooks to `docs/runbooks/`, and plans to
+  `docs/plans/` (or existing repo equivalents).
 
-When `AGENTS.md` is too long:
+### 4. Normalize Pointer Files (`CLAUDE.md` And `GEMINI.md`)
 
-- Keep commands, navigation, and hard constraints in `AGENTS.md`
-- Move architecture detail to `docs/architecture/...`
-- Move quality rules to `docs/quality/...`
-- Move long runbooks to `docs/runbooks/...`
-- Move plans to `docs/plans/...`
+Merge any unique, still-valid rules from `CLAUDE.md` or `GEMINI.md` into
+`AGENTS.md` or the appropriate topic doc first.
 
-### 4. Normalize CLAUDE.md
+Check for symlinks (`[ -L CLAUDE.md ]`) before editing: if `CLAUDE.md` (or
+`GEMINI.md`) is already a symlink to `AGENTS.md`, leave the symlink intact—do
+not overwrite through the symlink (which would clobber `AGENTS.md`).
 
-Use this exact pattern:
+- **`CLAUDE.md`:** if it is a regular file, normalize to the minimal `@AGENTS.md` stub:
 
-```markdown
-@AGENTS.md
+  ```markdown
+  @AGENTS.md
 
----
+  ---
 
-## Notes
+  ## Notes
 
-This `CLAUDE.md` intentionally sources `AGENTS.md` so that requirements,
-commands, and agent behavior have a single canonical entrypoint in this repo.
-```
+  This `CLAUDE.md` intentionally sources `AGENTS.md` so that requirements,
+  commands, and agent behavior have a single canonical entrypoint in this repo.
+  ```
 
-Do not leave extra behavioral rules in `CLAUDE.md`.
+- **`GEMINI.md` (if present):** native Gemini tooling gives `GEMINI.md`
+  precedence over `AGENTS.md`, so a stale `GEMINI.md` silently shadows updates.
+  If the repo does not need a separate `GEMINI.md`, remove it after migrating
+  valid rules to `AGENTS.md`; if the repo intentionally keeps `GEMINI.md`,
+  normalize it to the same minimal `@AGENTS.md` pointer with zero unique rules.
 
-### 5. Capture missing harness upgrades
+### 5. Report Missing Harness Upgrades (Out-Of-Scope Follow-Ups)
 
-If the repo needs more than docs, report follow-ups such as:
+When docs alone are not enough, list concise follow-ups (do not modify product
+code or tooling unless requested):
 
-- Add a wrapper for a fragile multi-step command
-- Add clearer lint output for recurring failures
-- Add CI checks for layer or boundary violations
-- Add a `docs/plans/` index or `docs/specs/` directory
+- Wrap fragile multi-step commands in a self-describing CLI/wrapper with strict
+  flags and bounded output (write verbose logs to files rather than stdout).
+- Convert repeated lint/architecture mistakes into CI or pre-commit checks.
+- Add fast local behavioral checks for deterministic agent invariants (or
+  outcome checks for complex workflows) if the repo owns an agent harness.
+- For unattended agent repos, add a problem-reporting tool/channel for broken
+  credentials, missing files, or silent tool failures, and verify time/token
+  budgets are visible and not undersized.
+
+## Final Verification Checklist
+
+Before reporting completion, verify:
+
+- Every documented command, wrapper, and relative doc link exists and matches
+  current config/CI.
+- `AGENTS.md` is lean, task-routed, and free of folder dumps, boosters, rituals,
+  reasoning scaffolds, and conflicting blanket bans.
+- `CLAUDE.md` (and any `GEMINI.md`) carries no unique rules.
+- Required safety, tenant, type, and release gates remain explicit and intact.
+- Any safe-action auto-run permission was verified for local isolation, no
+  production access, and no paid/live writes.
+- Unexecuted commands (deploys, migrations, live writes) are labeled as
+  documented-only; no live writes or commits were run merely to verify docs.
 
 ## Optional Diagram Guidance
 
-Diagrams are optional. Use them only when they reduce ambiguity.
-
-If you add diagrams:
-
-- Use ASCII only
-- Keep them compact
-- Prefer boundaries and flow over decorative boxes
-- Put deep diagrams in `docs/architecture/`, not `AGENTS.md`
+Diagrams are optional—add them only when they clarify boundaries or flows better
+than prose and code references. Keep them compact, place deep diagrams in
+`docs/architecture/` rather than `AGENTS.md`, and use ASCII or repo-native
+Mermaid as appropriate.

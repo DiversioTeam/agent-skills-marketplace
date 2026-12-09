@@ -1,8 +1,9 @@
 # Templates
 
-Use only the sections needed by the actual repo; these are not a minimum size
-or a required directory tree. Verify safety claims before filling permission
-placeholders; see [model guidance](model-guidance.md).
+Use only the sections the actual repo needs; these are not a minimum length or
+a mandatory directory tree. Omit directory trees, file inventories, generic
+encouragement, and blanket style bans. Verify safety claims before filling
+permission placeholders; see [model guidance](model-guidance.md).
 
 ## AGENTS.md Template
 
@@ -11,41 +12,34 @@ placeholders; see [model guidance](model-guidance.md).
 
 ## What This Repo Is
 
-<One short paragraph on purpose and shape.>
-
-## How To Navigate This Repo
-
-- Start here for commands and repo-wide rules.
-- Use `<architecture doc>` when changing service boundaries.
-- Use `<quality doc>` to choose the gates required for the changed area.
-- Use `<deployment runbook>` when preparing an authorized deployment.
+<One short paragraph on purpose, runtime shape, and ownership boundaries.>
 
 ## Commands
 
 ```bash
-<verified command>
-<verified command>
+<verified wrapper, test, lint, or type-check command>
 <verified command>
 ```
 
-## Non-Negotiable Rules
+## Non-Negotiable Rules & Gotchas
 
-- <hard invariant>
-- <hard invariant>
-- <hard invariant>
+- <Hard invariant or non-obvious gotcha — state when it applies and why.>
+- <Judgment cue where style varies, e.g. match surrounding naming, idiom, and comment density.>
+- <Optional for UI/diagram repos: render and visually inspect output via `<preview/screenshot command>` before finishing.>
 
-## Completion And Permissions
+## Task Routes
 
-- <Requested outcome and required verification; omit redundant generic advice.>
-- <Verified safe local actions allowed without repeated approval.>
-- <Actions needing separate authorization; name targets and side effects.>
+Load deeper docs only when working on that area:
 
-## Keep The Harness Fresh
+- Use `<architecture doc>` when changing service boundaries or data flows.
+- Use `<quality doc>` for full CI jobs, active type gate, and recurring failures.
+- Use `<deployment runbook>` only when preparing an authorized deployment.
 
-- If a failure repeats, update docs or tooling.
-- If a command changes, update this file and the linked source doc.
-- If a new durable workflow appears, add a focused doc instead of expanding
-  this file indefinitely.
+## Completion & Permissions
+
+- <Requested outcome and required verification for code vs. docs changes.>
+- <Verified safe local actions allowed without repeated approval (only after confirming isolated fixtures and no live/paid side effects).>
+- <Actions requiring explicit approval: pushes, deploys, external publication, or destructive writes.>
 ````
 
 ## CLAUDE.md Template
@@ -60,6 +54,10 @@ placeholders; see [model guidance](model-guidance.md).
 This `CLAUDE.md` intentionally sources `AGENTS.md` so that requirements,
 commands, and agent behavior have a single canonical entrypoint in this repo.
 ```
+
+If a repo also has a `GEMINI.md`, either remove it after migrating valid rules
+into `AGENTS.md` (preferred, since native Gemini tooling gives `GEMINI.md`
+precedence over `AGENTS.md`) or normalize it to the same `@AGENTS.md` stub.
 
 ## README.md Addition
 
@@ -90,8 +88,8 @@ Add a short note near the top:
 
 ## Common Failures
 
-- <failure mode> -> <how to avoid it>
-- <failure mode> -> <how to avoid it>
+- <failure mode> -> <how to avoid it or which wrapper/check catches it>
+- <failure mode> -> <how to avoid it or which wrapper/check catches it>
 
 ## CI Notes
 

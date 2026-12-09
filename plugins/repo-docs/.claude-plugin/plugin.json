@@ -1,7 +1,7 @@
 {
   "name": "repo-docs",
-  "version": "0.1.5",
-  "description": "Generate and canonicalize repository harness docs: short AGENTS.md maps, repo-local docs, preserved README.md content, and minimal CLAUDE.md stubs.",
+  "version": "0.2.0",
+  "description": "Generate, canonicalize, and unhobble repository harness docs: lean AGENTS.md maps, task-routed repo docs, preserved README.md content, and minimal CLAUDE.md/GEMINI.md pointers.",
   "author": {
     "name": "Diversio Devs"
   }
