@@ -133,7 +133,8 @@ npm run build
 
 ## Review Discipline
 
-The [skill instruction audit](skill-instruction-audit.md) records the full-skill
+Use [test value](test-value.md) when adding, changing, or deleting tests. The
+[skill instruction audit](skill-instruction-audit.md) records the full-skill
 scope and safety contracts retained during the Astra-guidance refresh. Validate
 moved reference links and wrapper/prompt consistency as well as line budgets;
 size checks alone do not prove good activation or model behavior.

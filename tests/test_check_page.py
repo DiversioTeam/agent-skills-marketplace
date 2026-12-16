@@ -192,6 +192,9 @@ class ReviewFindingTests(unittest.TestCase):
         self.assertEqual(rules(page(body.format(""))), [])
         self.assertIn("answer_first", rules(page('<div hidden><p>Both fixes are verified; nothing for you to do.</p></div>'
                                                  '<h2 id="m">Measurements</h2><p>Load time fell.</p>')), "the fallback lead skips hidden text too")
+        hidden_answer = '<section class="summary"><p hidden>Both fixes are verified; nothing for you to do.</p></section><h2 id="m">Results</h2><p>Load fell.</p>'
+        self.assertIn("answer_first", rules(page(hidden_answer)))
+        self.assertEqual(rules(page(hidden_answer.replace(" hidden", ""))), [])
 
     def test_svg_font_size_attributes_count_for_the_floor(self) -> None:
         svg = '<figure><svg viewBox="0 0 200 40" role="img" aria-label="Label"><text x="0" y="20" font-size="{}">Label</text></svg></figure>'
@@ -205,6 +208,8 @@ class ReviewFindingTests(unittest.TestCase):
         self.assertNotIn("type", rules(page(LEAD + '<p style="/* was font-size:9px */ font-size:16px">Decision details</p>')))
         quoted = '<style>.note::before { content: "/* not a comment */"; } body{font-size:9px}</style>'
         self.assertIn("type", rules(page(LEAD, head=quoted)), "a /* inside a string does not start a comment")
+        self.assertIn("type", rules(page(LEAD + '<div style="width: 900px">Wide</div>')))
+        self.assertNotIn("type", rules(page(LEAD + '<div style="/* width: 900px; */ max-width: 100%">Wide</div>')))
 
     def test_inline_emphasis_in_prose_is_not_diagram_source(self) -> None:
         self.assertNotIn("visuals", rules(page(LEAD + "<p>The <strong>flowchart TD</strong> syntax is optional.</p>")))
@@ -230,15 +235,6 @@ class ReviewFindingTests(unittest.TestCase):
         self.assertIn("navigation", rules(page(LEAD + '<nav class="toc"><a href="#a">First</a></nav>' + two)))
         self.assertIn("no sections. Split it into sections", " ".join(m for _, m in checker.check_page(page(LEAD + long))))
 
-    def test_a_summary_whose_answer_is_hidden_does_not_answer_first(self) -> None:
-        hidden = '<section class="summary"><p hidden>Both fixes are verified; nothing for you to do.</p></section><h2 id="m">Results</h2><p>Load fell.</p>'
-        self.assertIn("answer_first", rules(page(hidden)))
-        self.assertEqual(rules(page(hidden.replace(" hidden", ""))), [])
-
-    def test_a_commented_out_inline_width_is_not_read(self) -> None:
-        self.assertIn("type", rules(page(LEAD + '<div style="width: 900px">Wide</div>')))
-        self.assertNotIn("type", rules(page(LEAD + '<div style="/* width: 900px; */ max-width: 100%">Wide</div>')))
-
     def test_a_source_line_break_inside_a_sentence_is_not_a_new_line(self) -> None:
         self.assertNotIn("visuals", rules(page(LEAD + "<p>The diagram uses the\n<strong>flowchart TD</strong> layout from the guide.</p>")))
         self.assertIn("visuals", rules(page(LEAD + "<pre>Draft:\nflowchart TD\n A --&gt; B</pre>")), "inside pre, source lines are lines")
@@ -247,6 +243,8 @@ class ReviewFindingTests(unittest.TestCase):
         svg = '<figure><svg viewBox="0 0 10 10" role="img"><title>Bookings rose</title><rect width="5" height="5"></rect></svg></figure>'
         self.assertIn("basics", rules(page(LEAD + svg, title="Untitled")))
         self.assertNotIn("basics", rules(page(LEAD + svg, title="Bookings report")))
+        in_template = page(LEAD + "<template><title>Backup title</title></template>").replace("<title>Retest</title>", "")
+        self.assertIn("basics", rules(in_template))
 
     def test_hidden_nav_links_do_not_count(self) -> None:
         sections = "".join(f'<h2 id="s{i}">Part {i}</h2><p>Short.</p>' for i in range(5))
@@ -277,10 +275,15 @@ class ReviewFindingTests(unittest.TestCase):
         self.assertIn("self_contained", rules(page(LEAD, head='<style>@import "theme.css";</style>')))
 
     def test_an_instruction_folded_inside_a_visible_summary_does_not_count(self) -> None:
-        folded = ('<section class="summary"><p>Bookings rose 12% this week.</p><details{}><summary>Evidence</summary>'
-                  '<p>No action needed.</p></details></section><h2 id="r">Results</h2><p>Bookings rose.</p>')
-        self.assertIn("next_step", rules(page(folded.format(""))))
-        self.assertNotIn("next_step", rules(page(folded.format(" open"))))
+        for body in (
+            '<section class="summary"><p>Bookings rose 12% this week.</p><details{}><summary>Evidence</summary>'
+            '<p>No action needed.</p></details></section><h2 id="r">Results</h2><p>Bookings rose.</p>',
+            '<section class="summary"><p>Bookings rose.</p><details{}><summary>Evidence</summary> No action needed.</details>'
+            '</section><h2 id="r">Results</h2><p>Bookings rose.</p>',
+        ):
+            with self.subTest(body=body):
+                self.assertIn("next_step", rules(page(body.format(""))))
+                self.assertNotIn("next_step", rules(page(body.format(" open"))))
         only = '<section class="summary"><details><summary>Evidence</summary><p>No action needed.</p></details></section><h2 id="r">R</h2><p>x</p>'
         self.assertIn("next_step", rules(page(only)), "the reader sees only \"Evidence\"")
 
@@ -294,10 +297,6 @@ class ReviewFindingTests(unittest.TestCase):
             page(LEAD, head="<style>section { font-size: 12px } section p { font-size: 1em }</style>"))))
         self.assertNotIn("type", rules(page(LEAD + '<div style="font-size: 24px"><p style="font-size: .75em">Fine.</p></div>')))
         self.assertIn("Body text is 12px", " ".join(m for _, m in checker.check_page(page(LEAD + '<p style="font-size: .75em">Small.</p>'))))
-
-    def test_a_title_inside_template_content_is_not_the_document_title(self) -> None:
-        html = page(LEAD + "<template><title>Backup title</title></template>").replace("<title>Retest</title>", "")
-        self.assertIn("basics", rules(html))
 
     def test_a_responsive_image_preload_is_an_external_load(self) -> None:
         gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA=="
@@ -316,12 +315,6 @@ class ReviewFindingTests(unittest.TestCase):
         self.assertIn("basics", rules(html))
         self.assertIn("basics", rules(html.replace("</main>", f"<template>{viewport}</template></main>")))
         self.assertNotIn("basics", rules(html.replace("</head>", f"{viewport}</head>")))
-
-    def test_bare_text_folded_in_a_closed_details_does_not_count(self) -> None:
-        folded = ('<section class="summary"><p>Bookings rose.</p><details{}><summary>Evidence</summary> No action needed.</details>'
-                  '</section><h2 id="r">Results</h2><p>Bookings rose.</p>')
-        self.assertIn("next_step", rules(page(folded.format(""))))
-        self.assertNotIn("next_step", rules(page(folded.format(" open"))))
 
     def test_em_after_a_sibling_selector_is_not_read_against_the_sibling(self) -> None:
         sibling = "<style>h2 { font-size: 24px } h2 + p { font-size: .75em }</style>"

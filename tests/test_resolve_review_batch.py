@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -70,81 +71,82 @@ RESOLVE_REVIEW_BATCH = load_module_under_test()
 
 
 class ResolveReviewBatchTests(unittest.TestCase):
-    def test_parse_pr_url_supports_monolith_without_submodule_path(self) -> None:
-        payload = RESOLVE_REVIEW_BATCH.parse_pr_url(
-            "https://github.com/DiversioTeam/monolith/pull/123"
-        )
-        self.assertEqual(payload["alias"], "mono")
-        self.assertIsNone(payload["submodule_path"])
-        self.assertEqual(payload["entry_key"], "mono123")
+    def test_parse_pr_url_maps_known_repositories(self) -> None:
+        cases = [
+            (
+                "https://github.com/DiversioTeam/monolith/pull/123",
+                "mono",
+                None,
+                "mono123",
+            ),
+            (
+                "https://github.com/DiversioTeam/Django4Lyfe/pull/2836",
+                "bk",
+                "backend",
+                "bk2836",
+            ),
+            (
+                "https://github.com/DiversioTeam/agent-skills-marketplace/pull/59",
+                "asm",
+                "agent-skills-marketplace",
+                "asm59",
+            ),
+            (
+                "https://github.com/DiversioTeam/terraform-modules/pull/42",
+                "tfm",
+                "terraform-modules",
+                "tfm42",
+            ),
+        ]
+        for url, alias, submodule_path, entry_key in cases:
+            with self.subTest(url=url):
+                payload = RESOLVE_REVIEW_BATCH.parse_pr_url(url)
+                self.assertEqual(payload["alias"], alias)
+                self.assertEqual(payload["submodule_path"], submodule_path)
+                self.assertEqual(payload["entry_key"], entry_key)
 
-    def test_parse_pr_url_preserves_backend_mapping(self) -> None:
-        payload = RESOLVE_REVIEW_BATCH.parse_pr_url(
-            "https://github.com/DiversioTeam/Django4Lyfe/pull/2836"
-        )
-        self.assertEqual(payload["alias"], "bk")
-        self.assertEqual(payload["submodule_path"], "backend")
-        self.assertEqual(payload["entry_key"], "bk2836")
-
-    def test_parse_pr_url_supports_agent_skills_marketplace(self) -> None:
-        payload = RESOLVE_REVIEW_BATCH.parse_pr_url(
-            "https://github.com/DiversioTeam/agent-skills-marketplace/pull/59"
-        )
-        self.assertEqual(payload["alias"], "asm")
-        self.assertEqual(payload["submodule_path"], "agent-skills-marketplace")
-        self.assertEqual(payload["entry_key"], "asm59")
-
-    def test_parse_pr_url_supports_terraform_modules(self) -> None:
-        payload = RESOLVE_REVIEW_BATCH.parse_pr_url(
-            "https://github.com/DiversioTeam/terraform-modules/pull/42"
-        )
-        self.assertEqual(payload["alias"], "tfm")
-        self.assertEqual(payload["submodule_path"], "terraform-modules")
-        self.assertEqual(payload["entry_key"], "tfm42")
-
-    def test_review_and_worktree_roots_are_applied(self) -> None:
-        monolith_root = Path("/tmp/monolith-root")
-        review_root = Path("/tmp/review-root")
-        worktree_root = Path("/tmp/worktree-root")
+    def test_main_applies_review_and_worktree_roots(self) -> None:
+        monolith_root = Path("/tmp/monolith-root").resolve()
+        review_root = Path("/tmp/review-root").resolve()
+        worktree_root = Path("/tmp/worktree-root").resolve()
         pr_urls = ("https://github.com/DiversioTeam/monolith/pull/123",)
+        emitted: list[str] = []
 
-        with patch.object(
-            RESOLVE_REVIEW_BATCH,
-            "validate_monolith_root",
-            return_value=monolith_root,
+        with (
+            patch.object(
+                RESOLVE_REVIEW_BATCH,
+                "validate_monolith_root",
+                return_value=monolith_root,
+            ),
+            patch.object(
+                RESOLVE_REVIEW_BATCH.click,
+                "echo",
+                side_effect=emitted.append,
+            ),
         ):
-            items = [RESOLVE_REVIEW_BATCH.parse_pr_url(pr_url) for pr_url in pr_urls]
-            items.sort(key=lambda item: (str(item["alias"]), int(item["pr_number"])))
+            RESOLVE_REVIEW_BATCH.main(
+                monolith_root=monolith_root,
+                pr_urls=pr_urls,
+                review_root=review_root,
+                worktree_root=worktree_root,
+            )
 
-            batch_key = "-".join(str(item["entry_key"]) for item in items)
-            resolved_worktree_root = worktree_root.expanduser().resolve()
-            worktree_path = resolved_worktree_root / f"monolith-review-{batch_key}"
-            resolved_review_root = review_root.expanduser().resolve()
-            review_dir = resolved_review_root / batch_key
-
-            payload: RESOLVE_REVIEW_BATCH.ReviewBatchPayload = {
-                "batch_key": batch_key,
-                "monolith_root": str(monolith_root),
-                "worktree_path": str(worktree_path),
-                "review_dir": str(review_dir),
-                "artifact_path": str(review_dir / f"review-{batch_key}.md"),
-                "reassess_artifact_path": str(review_dir / f"review-{batch_key}-reassess.md"),
-                "state_path": str(review_dir / ".state" / f"review-{batch_key}.json"),
-                "prs": items,
-            }
-
+        self.assertEqual(len(emitted), 1)
+        payload = json.loads(emitted[0])
+        self.assertEqual(payload["batch_key"], "mono123")
+        self.assertEqual(payload["monolith_root"], str(monolith_root))
         self.assertEqual(
             payload["worktree_path"],
-            str(resolved_worktree_root / "monolith-review-mono123"),
+            str(worktree_root / "monolith-review-mono123"),
         )
-        self.assertEqual(payload["review_dir"], str(resolved_review_root / "mono123"))
+        self.assertEqual(payload["review_dir"], str(review_root / "mono123"))
         self.assertEqual(
             payload["artifact_path"],
-            str(resolved_review_root / "mono123" / "review-mono123.md"),
+            str(review_root / "mono123" / "review-mono123.md"),
         )
         self.assertEqual(
             payload["state_path"],
-            str(resolved_review_root / "mono123" / ".state" / "review-mono123.json"),
+            str(review_root / "mono123" / ".state" / "review-mono123.json"),
         )
 
 

@@ -8,6 +8,7 @@ import test from 'node:test';
 
 // Load the extension source without a TypeScript toolchain, as the other Pi package tests do.
 const directory = filesystem.mkdtempSync(paths.join(operatingSystem.tmpdir(), 'agent-session-pi-'));
+test.after(() => filesystem.rmSync(directory, { recursive: true, force: true }));
 const compiled = paths.join(directory, 'index.mjs');
 const source = filesystem.readFileSync(new URL('../extensions/agent-session/index.ts', import.meta.url), 'utf8');
 filesystem.writeFileSync(compiled, stripTypeScriptTypes(source));
