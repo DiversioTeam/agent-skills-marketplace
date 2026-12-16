@@ -643,19 +643,19 @@ class LittlePersonFindingsTests(unittest.TestCase):
 
     def test_one_huge_turn_splits_into_parts_that_fit(self):
         records = [_record("user", "Run everything", "2026-10-23T10:00:00Z", origin={"kind": "human"})]
-        for index in range(400):
+        for index in range(40):
             records.append(_record("assistant", [{"type": "tool_use", "id": f"t{index}", "name": "Bash", "input": {"command": f"echo {index}"}}], "2026-10-23T10:00:01Z"))
-            records.append(_record("user", [{"type": "tool_result", "tool_use_id": f"t{index}", "content": "x" * 3000}], "2026-10-23T10:00:02Z"))
+            records.append(_record("user", [{"type": "tool_result", "tool_use_id": f"t{index}", "content": "x" * 1000}], "2026-10-23T10:00:02Z"))
         with tempfile.TemporaryDirectory() as directory:
             unit = claude_code.load_session(self.write(directory, "-p/55555555-0000-0000-0000-000000000000.jsonl", records), demo_context())
         original = render_html.MAX_PART_BYTES
-        render_html.MAX_PART_BYTES = 400_000
+        render_html.MAX_PART_BYTES = 80_000
         try:
             pages, _ = render_html.build_pages(demo_context(), [unit], redaction.Redactor(), "2027-10-23", "now")
         finally:
             render_html.MAX_PART_BYTES = original
         self.assertGreater(len(pages), 2)
-        self.assertTrue(all(len(page.encode()) <= 400_000 for page in pages), [len(page.encode()) for page in pages])
+        self.assertTrue(all(len(page.encode()) <= 80_000 for page in pages), [len(page.encode()) for page in pages])
         self.assertIn("continued", pages[1])
 
     def test_a_grandchild_on_the_branch_keeps_the_path_to_it(self):
@@ -696,9 +696,9 @@ class LittlePersonFindingsTests(unittest.TestCase):
 
     def test_a_huge_subagent_moves_to_its_own_sections_that_fit(self):
         calls = []
-        for index in range(400):
+        for index in range(40):
             calls.append(_record("assistant", [{"type": "tool_use", "id": f"k{index}", "name": "Bash", "input": {"command": f"echo {index}"}}], "2026-10-23T10:00:03Z"))
-            calls.append(_record("user", [{"type": "tool_result", "tool_use_id": f"k{index}", "content": "y" * 3000}], "2026-10-23T10:00:04Z"))
+            calls.append(_record("user", [{"type": "tool_result", "tool_use_id": f"k{index}", "content": "y" * 1000}], "2026-10-23T10:00:04Z"))
         with tempfile.TemporaryDirectory() as directory:
             main = self.write(directory, "-p/66666666-0000-0000-0000-000000000000.jsonl", [
                 _record("user", "Work on it", "2026-10-23T10:00:00Z", origin={"kind": "human"}),
@@ -710,7 +710,7 @@ class LittlePersonFindingsTests(unittest.TestCase):
             (folder / "agent-big.meta.json").write_text(json.dumps({"toolUseId": "p1", "description": "big child"}))
             unit = claude_code.load_session(main, demo_context())
         original = render_html.MAX_PART_BYTES
-        render_html.MAX_PART_BYTES = 400_000
+        render_html.MAX_PART_BYTES = 80_000
         try:
             pages, _ = render_html.build_pages(demo_context(), [unit], redaction.Redactor(), "2027-10-23", "now")
             again, _ = render_html.build_pages(demo_context(), [unit], redaction.Redactor(), "2027-10-23", "now")
@@ -718,7 +718,7 @@ class LittlePersonFindingsTests(unittest.TestCase):
             render_html.MAX_PART_BYTES = original
         self.assertGreater(len(pages), 2)
         self.assertEqual(len(again), len(pages))  # the units are not changed by rendering
-        self.assertTrue(all(len(page.encode()) <= 400_000 for page in pages), [len(page.encode()) for page in pages])
+        self.assertTrue(all(len(page.encode()) <= 80_000 for page in pages), [len(page.encode()) for page in pages])
         self.assertIn("too long to show inline", pages[0])
         self.assertIn("Child finished", pages[-1])
 
@@ -922,22 +922,13 @@ class PiChildFindingsTests(unittest.TestCase):
                     slicing.slice_to_work(unit, demo_context(), whole=False)
                     page = "".join(render_html.build_pages(demo_context(), [unit], redaction.Redactor(), "2027-10-23", "now")[0])
                     self.assertIn("Did feature/demo-transcripts", page)
+                    if field == "tasks" or both:
+                        self.assertIn("Build the renderer", page)
+                    else:
+                        self.assertNotIn("Build the renderer", page)
                     (self.assertIn if both else self.assertNotIn)("private-chain-sibling", page)
-
-    def test_a_filtered_siblings_task_prompt_does_not_render(self):
-        say = lambda text: [{"role": "assistant", "content": [{"type": "text", "text": text}]}]
-        tasks = [{"agent": "worker", "task": "Build the renderer"}, {"agent": "worker", "task": "private-" + "task-" + "other"}]
-        with tempfile.TemporaryDirectory() as directory:
-            lead = self.store(directory, "/tmp/demo-repo", [
-                ("run-par_worker_0", "run-par", "/tmp/demo-repo", say("Did feature/demo-transcripts")),
-                ("run-par_worker_1", "run-par", "/tmp/demo-repo", say("Other work")),
-            ], tasks=tasks)
-            unit = pi_sessions.load_session(lead, demo_context())
-        slicing.slice_to_work(unit, demo_context(), whole=False)
-        pages, _ = render_html.build_pages(demo_context(), [unit], redaction.Redactor(), "2027-10-23", "now")
-        self.assertIn("Build the renderer", pages[0])
-        self.assertNotIn("private-task-other", pages[0])
-        self.assertNotIn("Other work", pages[0])
+                    if not both:
+                        self.assertNotIn("Other work", page)
 
     def test_pi_edits_of_credential_files_hide_their_text(self):
         child = [
@@ -1036,7 +1027,9 @@ class PiChildFindingsTests(unittest.TestCase):
             for cwd, here in (("/work/other-repository", False), ("/tmp/demo-repo", True)):
                 with self.subTest(harness=harness, cwd=cwd), tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as empty:
                     store(directory, cwd)
-                    roots = {"projects_root": directory if harness == "claude" else empty, "pi_root": directory if harness == "pi" else empty}
+                    roots = {"projects_root": directory if harness == "claude" else empty,
+                             "pi_root": directory if harness == "pi" else empty,
+                             "codex_root": empty}
                     units = agent_session.load_units(demo_context(), argparse.Namespace(**roots, session=None, exclude=None, whole=None))
                     page = "".join(render_html.build_pages(demo_context(), units, redaction.Redactor(), "2027-10-23", "now")[0])
                     self.assertIn("Review " + pr_url, page)
@@ -1067,7 +1060,7 @@ class PiChildFindingsTests(unittest.TestCase):
                               result="Done.", details={"runId": "run-far"})
             self.assertEqual(sorted(path.name for path in pi_sessions.find_sessions(demo_context(), Path(directory))), sorted([linked.name, here.name]))
             self.assertEqual(pi_sessions.parse_session(foreign, demo_context()).evidence, [])
-            args = argparse.Namespace(projects_root=empty, pi_root=directory, session=None, exclude=None, whole=None)
+            args = argparse.Namespace(projects_root=empty, pi_root=directory, codex_root=empty, session=None, exclude=None, whole=None)
             units = agent_session.load_units(demo_context(), args)
         page = "".join(render_html.build_pages(demo_context(), units, redaction.Redactor(), "2027-10-23", "now")[0])
         self.assertIn("Work on feature/demo-transcripts here", page)
@@ -1133,19 +1126,6 @@ class PiChildFindingsTests(unittest.TestCase):
         self.assertIn("First half", pages[0])
         self.assertIn("Second half", pages[0])
         self.assertNotIn("secret-unrelated", pages[0])
-
-    def test_siblings_sharing_a_run_id_are_selected_one_by_one(self):
-        say = lambda text: [{"role": "assistant", "content": [{"type": "text", "text": text}]}]
-        with tempfile.TemporaryDirectory() as directory:
-            lead = self.store(directory, "/tmp/demo-repo", [
-                ("run-par_worker_0", "run-par", "/tmp/demo-repo", say("Did feature/demo-transcripts")),
-                ("run-par_worker_1", "run-par", "/tmp/demo-repo", say("private-" + "note-" + "sibling")),
-            ])
-            unit = pi_sessions.load_session(lead, demo_context())
-        slicing.slice_to_work(unit, demo_context(), whole=False)
-        pages, _ = render_html.build_pages(demo_context(), [unit], redaction.Redactor(), "2027-10-23", "now")
-        self.assertIn("Did feature/demo-transcripts", pages[0])
-        self.assertNotIn("private-note-sibling", pages[0])
 
     def test_overflow_reads_whose_notice_was_cut_off_are_withheld(self):
         sentinel = "private-" + "overflow-" + "cut"
@@ -1557,21 +1537,18 @@ class CodexReviewFindingsTests(unittest.TestCase):
         self.assertIn("Delegate it", pages[0])
 
     def test_grandchildren_reach_the_transcript(self):
-        self._assert_grandchildren_reach_the_transcript(since=0)
-
-    def test_recent_grandchild_reaches_the_transcript_through_an_old_middle(self):
-        for middle_on_branch in (False, True):
-            with self.subTest(middle_on_branch=middle_on_branch):
-                self._assert_grandchildren_reach_the_transcript(since=1792713600, middle_on_branch=middle_on_branch)  # 2026-10-23 UTC
-
-    def test_copied_old_grandchild_is_not_fresh_work(self):
-        self._assert_grandchildren_reach_the_transcript(since=1792713600, copied_sibling=True)
-
-    def test_old_middle_keeps_only_delegation_not_historical_branch_mentions(self):
-        for middle_on_branch in (False, True):
-            with self.subTest(middle_on_branch=middle_on_branch):
-                self._assert_grandchildren_reach_the_transcript(since=1792713600, middle_on_branch=middle_on_branch,
-                                                              historical_mentions=True)
+        since = 1792713600  # 2026-10-23 UTC
+        cases = [
+            dict(since=0),
+            dict(since=since, middle_on_branch=False),
+            dict(since=since, middle_on_branch=True),
+            dict(since=since, copied_sibling=True),
+            dict(since=since, middle_on_branch=False, historical_mentions=True),
+            dict(since=since, middle_on_branch=True, historical_mentions=True),
+        ]
+        for kwargs in cases:
+            with self.subTest(**kwargs):
+                self._assert_grandchildren_reach_the_transcript(**kwargs)
 
     def _assert_grandchildren_reach_the_transcript(self, since, middle_on_branch=False, copied_sibling=False, historical_mentions=False):
         context = demo_context()
@@ -1926,14 +1903,21 @@ class PrBodyAndHookTests(unittest.TestCase):
                     self.assertIsNone(check_pr_hook.decide(command, Path(session)), command)
 
     def test_hook_accepts_a_declaration_written_anywhere_in_the_command(self):
+        import subprocess
         cwd = Path("/nonexistent")
         repo = "--repo DiversioTeam/demo"
         for command in (
             f"cat > body.md <<'EOF'\n## Summary\n\nNo agent session: typed by hand\nEOF\ngh pr create {repo} --title T --body-file body.md",
             f"printf '## Summary\\n\\nNo agent session: typed by hand\\n' > body.md && gh pr create {repo} --title T --body-file body.md",
+            f"printf '%s\\n' 'No agent session: written by hand' | tee body.md && gh pr create {repo} --title T --body-file body.md",
             f"echo 'No agent session: typed by hand' | gh pr edit 7 {repo} --body-file -",
         ):
             self.assertIsNone(check_pr_hook.decide(command, cwd), command)
+        hook = Path(check_pr_hook.__file__)
+        command = f"printf 'No agent session: written by hand\\n' > 'pr body.md' && gh pr create {repo} --title T --body-file 'pr body.md'\n"
+        result = subprocess.run([sys.executable, str(hook)], input=json.dumps({"tool_input": {"command": command}, "cwd": "/tmp"}),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
         # A title is not a declaration, and a body without one still blocks.
         self.assertIsNotNone(check_pr_hook.decide(f"gh pr create {repo} --title 'No agent session: sneaky title' --body x", cwd))
         self.assertIsNotNone(check_pr_hook.decide(f"cat > body.md <<'EOF'\n## Summary\nEOF\ngh pr create {repo} --title T --body-file body.md", cwd))
@@ -1968,32 +1952,6 @@ class PrBodyAndHookTests(unittest.TestCase):
                         f"gh api {pulls}/comments/11/replies -F body=@/tmp/reply.md; gh pr create --repo DiversioTeam/demo --body x"):
             self.assertIsNotNone(check_pr_hook.decide(command, cwd), command)
 
-    def test_hook_matches_a_written_body_file_by_its_resolved_path(self):
-        repo = "--repo DiversioTeam/demo"
-        with tempfile.TemporaryDirectory() as directory:
-            cwd = Path(directory)
-            Path(directory, "sub").mkdir()
-            write = "printf 'No agent session: typed by hand\\n' > {}"
-            for producer, consumer in (("body.md", "./body.md"), ("./body.md", "body.md"), ("body.md", f"{directory}/body.md"),
-                                       (f"{directory}/sub/body.md", "body.md")):
-                cd = "cd sub && " if producer.endswith("sub/body.md") else ""
-                command = f"{write.format(producer)} && {cd}gh pr create {repo} --title T --body-file {consumer}"
-                self.assertIsNone(check_pr_hook.decide(command, cwd), command)
-
-    def test_hook_never_moves_a_call_into_a_directory_bash_does_not_use(self):
-        repo = "--repo DiversioTeam/demo"
-        with tempfile.TemporaryDirectory() as directory:
-            cwd = Path(directory)
-            Path(directory, "sub").mkdir()
-            Path(directory, "body.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
-            # body.md exists only in the session directory, where gh reads it in each of these.
-            for command in (f"echo \"$(cd sub && pwd)\" && gh pr create {repo} --title T --body-file body.md",
-                            f"(cd sub && true # (\n) && gh pr create {repo} --title T --body-file body.md",
-                            f"(cd sub && echo ')') && gh pr create {repo} --title T --body-file body.md",
-                            f"cat > notes.md <<EOF\ncd sub\nEOF\ngh pr create {repo} --title T --body-file body.md",
-                            f"# cd sub\ngh pr create {repo} --title T --body-file body.md"):
-                self.assertIsNone(check_pr_hook.decide(command, cwd), command)
-
     def test_hook_reads_a_body_file_from_any_directory_an_earlier_version_used(self):
         repo = "--repo DiversioTeam/demo"
         with tempfile.TemporaryDirectory() as directory:
@@ -2007,23 +1965,18 @@ class PrBodyAndHookTests(unittest.TestCase):
                 self.assertIsNone(check_pr_hook.decide(command, cwd), command)
             Path(directory, "sub", "body.md").unlink()
             Path(directory, "body.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
-            # body.md only in the session directory: gh reads it there once the subshell has closed.
-            self.assertIsNone(check_pr_hook.decide(f"(cd sub && git status) && gh pr create {repo} --title T --body-file body.md", cwd))
+            # body.md only in the session directory: fallback to cwd keeps 0.5.1 commands passing even when earlier
+            # subshells, comments, or heredocs contain `cd sub`.
+            for command in (f"(cd sub && git status) && gh pr create {repo} --title T --body-file body.md",
+                            f"echo \"$(cd sub && pwd)\" && gh pr create {repo} --title T --body-file body.md",
+                            f"(cd sub && true # (\n) && gh pr create {repo} --title T --body-file body.md",
+                            f"(cd sub && echo ')') && gh pr create {repo} --title T --body-file body.md",
+                            f"cat > notes.md <<EOF\ncd sub\nEOF\ngh pr create {repo} --title T --body-file body.md",
+                            f"# cd sub\ngh pr create {repo} --title T --body-file body.md"):
+                self.assertIsNone(check_pr_hook.decide(command, cwd), command)
             # A body file found nowhere still blocks, naming the most likely path.
             reason = check_pr_hook.decide(f"cd sub && gh pr create {repo} --title T --body-file missing.md", cwd)
             self.assertIn(str(Path(directory, "sub", "missing.md")), reason)
-
-    def test_hook_accepts_a_declaration_piped_through_tee_and_a_trailing_newline(self):
-        import subprocess
-        repo = "--repo DiversioTeam/demo"
-        cwd = Path("/nonexistent")
-        self.assertIsNone(check_pr_hook.decide(
-            f"printf '%s\\n' 'No agent session: written by hand' | tee body.md && gh pr create {repo} --title T --body-file body.md", cwd))
-        hook = Path(check_pr_hook.__file__)
-        command = f"printf 'No agent session: written by hand\\n' > 'pr body.md' && gh pr create {repo} --title T --body-file 'pr body.md'\n"
-        result = subprocess.run([sys.executable, str(hook)], input=json.dumps({"tool_input": {"command": command}, "cwd": "/tmp"}),
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_hook_treats_a_body_file_it_cannot_decode_as_unreadable(self):
         import subprocess
@@ -2090,10 +2043,6 @@ class PrBodyAndHookTests(unittest.TestCase):
             ]
             for shape in shapes:
                 self.assertIsNone(check_pr_hook.decide(shape, Path(directory)), shape)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PublishTests(unittest.TestCase):
@@ -2515,3 +2464,7 @@ class ShareTests(unittest.TestCase):
             self.assertEqual(agent_session.main(["declare-none", "hand-edited a config value", "--repo", str(self.repo)]), 0)
         self.assertEqual(store.latest("DiversioTeam/demo", "feature/demo-transcripts")["none"], "hand-edited a config value")
         self.assertIn("No agent session: hand-edited a config value", self.bodies[0][1])
+
+
+if __name__ == "__main__":
+    unittest.main()

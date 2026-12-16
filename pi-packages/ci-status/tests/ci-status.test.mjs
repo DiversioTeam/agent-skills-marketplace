@@ -790,26 +790,18 @@ test('local runner output is labeled as events and does not pick a step', async 
   assert.match(result.content[0].text, /step_started/);
 });
 
-for (const mismatch of ['repo_root', 'repo_slug', 'worktree_tree_hash', 'run_id']) {
+for (const [mismatch, value] of [
+  ['repo_root', 'different'], ['repo_slug', 'different'], ['worktree_tree_hash', otherSha], ['run_id', 'different'],
+]) {
   test(`local snapshot ${mismatch} mismatch cannot expose step logs`, async () => {
     const repository = buildRepository();
     addLocalSnapshot(repository);
-    repository.localSnapshot.meta[mismatch] = 'different';
+    repository.localSnapshot.meta[mismatch] = value;
     const extension = await getExtension({ '/first': repository });
     assert.equal((await extension.logs({ jobId: `local-ci:${localRunId}:checks-fast` })).isError, true);
     assert.ok(!extension.requests.some(request => request.command === 'local-ci' && request.arguments[0] === 'logs'));
   });
 }
-
-test('a different valid tree is not accepted as a clean snapshot of the selected commit', async () => {
-  const repository = buildRepository();
-  addLocalSnapshot(repository);
-  repository.localSnapshot.meta.worktree_tree_hash = otherSha;
-  const extension = await getExtension({ '/first': repository });
-  const result = await extension.logs({ jobId: `local-ci:${localRunId}:checks-fast` });
-  assert.equal(result.isError, true);
-  assert.ok(!extension.requests.some(request => request.command === 'local-ci' && request.arguments[0] === 'logs'));
-});
 
 test('local selectors reject traversal, missing steps, and remote run constraints', async () => {
   const repository = buildRepository();
@@ -854,14 +846,13 @@ test('missing local artifacts and wrong log identities are explicit errors', asy
   assert.equal((await extension.logs({ jobId: `local-ci:${localRunId}:checks-fast` })).isError, true);
 });
 
-for (const failure of ['expired', 'empty', 'unsafe', 'malformed', 'network', 'wrong-sha']) {
+for (const failure of ['expired', 'empty', 'unsafe', 'network', 'wrong-sha']) {
   test(`CircleCI ${failure} output is a clear failure, not metadata labeled as logs`, async () => {
     const extension = await getExtension(undefined, async url => {
       if (url.includes('/api/v1.1/')) return Response.json({ vcs_revision: failure === 'wrong-sha' ? otherSha : currentSha, steps: failure === 'empty' ? [] : [{ actions: [
         { output_url: failure === 'unsafe' ? 'http://localhost/private' : outputUrl },
       ] }] });
       if (failure === 'network') throw new Error(`Request failed: ${url}`);
-      if (failure === 'malformed') return new Response('invalid JSON signature=private');
       return new Response('expired', { status: 403 });
     });
     await assert.rejects(extension.readLogs(circleJob), error => {

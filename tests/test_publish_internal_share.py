@@ -38,42 +38,18 @@ class PublishInternalShareTests(unittest.TestCase):
             headers += f"location: {location}\n"
         return subprocess.CompletedProcess([], 0, stdout=headers, stderr="")
 
-    def test_main_authenticates_before_upload(self) -> None:
-        events = []
+    def test_the_checked_copy_is_authenticated_and_uploaded_in_order(self) -> None:
+        passing = self.html_path.read_text(encoding="utf-8")
+        events: list[str] = []
+        uploaded: list[str] = []
 
         def authenticate(_: str) -> None:
             events.append("authenticate")
-
-        def upload(_: str, __: Path, ___: str) -> str:
-            events.append("upload")
-            return "https://internal-share.diversio.com/shared-explainer.html"
-
-        args = argparse.Namespace(
-            html_path=str(self.html_path),
-            title="Shared explainer",
-            open_url=False,
-        )
-        with (
-            mock.patch.object(publisher, "parse_args", return_value=args),
-            mock.patch.object(publisher.shutil, "which", return_value="cloudflared"),
-            mock.patch.object(publisher, "authenticate", side_effect=authenticate),
-            mock.patch.object(publisher, "upload", side_effect=upload),
-            mock.patch("builtins.print"),
-        ):
-            result = publisher.main()
-
-        self.assertEqual(result, 0)
-        self.assertEqual(events, ["authenticate", "upload"])
-
-    def test_the_checked_copy_is_the_one_uploaded(self) -> None:
-        passing = self.html_path.read_text(encoding="utf-8")
-        uploaded = []
-
-        def authenticate(_: str) -> None:
             # Someone saves an unfinished revision while the browser sign-in is open.
             self.html_path.write_text("<p>unfinished revision</p>", encoding="utf-8")
 
         def upload(_: str, staged: Path, __: str) -> str:
+            events.append("upload")
             uploaded.append(staged.read_text(encoding="utf-8"))
             return "https://internal-share.diversio.com/shared-explainer.html"
 
@@ -86,6 +62,7 @@ class PublishInternalShareTests(unittest.TestCase):
             mock.patch("builtins.print"),
         ):
             self.assertEqual(publisher.main(), 0)
+        self.assertEqual(events, ["authenticate", "upload"])
         self.assertEqual(uploaded, [passing])
 
     def test_a_missing_page_checker_is_a_clear_message(self) -> None:
@@ -158,33 +135,27 @@ class PublishInternalShareTests(unittest.TestCase):
             "https://internal-share.diversio.com/shared-explainer.html",
         )
 
-    def test_main_refuses_an_oversized_source_before_copying_it(self) -> None:
-        self.html_path.write_bytes(b"")
-        with self.html_path.open("r+b") as file:
-            file.truncate(publisher.MAX_UPLOAD_BYTES + 1)
-        args = argparse.Namespace(html_path=str(self.html_path), title="Shared explainer", open_url=False)
-        printed = []
-        with (
-            mock.patch.object(publisher, "parse_args", return_value=args),
-            mock.patch.object(publisher.shutil, "copy2") as copy2,
-            mock.patch.object(publisher, "authenticate") as authenticate,
-            mock.patch("builtins.print", side_effect=lambda *values, **_: printed.append(" ".join(map(str, values)))),
-        ):
-            self.assertEqual(publisher.main(), 1)
-        copy2.assert_not_called()
-        authenticate.assert_not_called()
-        self.assertIn("up to 25 MB", "\n".join(printed))
-
-    def test_rejects_missing_and_oversized_files(self) -> None:
-        with self.assertRaisesRegex(publisher.PublishError, "was not found"):
-            publisher.ensure_publishable(Path(self.temp_dir.name) / "missing.html")
-
-        self.html_path.write_bytes(b"")
-        with self.html_path.open("r+b") as file:
+    def test_main_refuses_missing_and_oversized_sources_before_copying(self) -> None:
+        missing = Path(self.temp_dir.name) / "missing.html"
+        oversized = Path(self.temp_dir.name) / "oversized.html"
+        oversized.write_bytes(b"")
+        with oversized.open("r+b") as file:
             file.truncate(publisher.MAX_UPLOAD_BYTES + 1)
 
-        with self.assertRaisesRegex(publisher.PublishError, "up to 25 MB"):
-            publisher.ensure_publishable(self.html_path)
+        for path, expected_message in ((missing, "was not found"), (oversized, "up to 25 MB")):
+            with self.subTest(path=path.name):
+                args = argparse.Namespace(html_path=str(path), title="Shared explainer", open_url=False)
+                printed: list[str] = []
+                with (
+                    mock.patch.object(publisher, "parse_args", return_value=args),
+                    mock.patch.object(publisher.shutil, "copy2") as copy2,
+                    mock.patch.object(publisher, "authenticate") as authenticate,
+                    mock.patch("builtins.print", side_effect=lambda *values, **_: printed.append(" ".join(map(str, values)))),
+                ):
+                    self.assertEqual(publisher.main(), 1)
+                copy2.assert_not_called()
+                authenticate.assert_not_called()
+                self.assertIn(expected_message, "\n".join(printed))
 
 
 if __name__ == "__main__":
