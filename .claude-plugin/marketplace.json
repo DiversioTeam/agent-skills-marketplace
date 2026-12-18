@@ -244,6 +244,17 @@
       "source": "./plugins/agent-session",
       "category": "process",
       "keywords": ["pull-request", "transcript", "agent-session", "redaction", "internal-share", "claude-code", "codex", "pi", "diversio"]
+    },
+    {
+      "name": "rex-agents",
+      "description": "Cross-harness peer discovery, messaging, spawning, parallel fan-out, and subagent orchestration for AI coding agents running in Rex.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Diversio Devs"
+      },
+      "source": "./plugins/rex-agents",
+      "category": "process",
+      "keywords": ["rex", "rex-agents", "claude-code", "codex", "antigravity", "pi", "subagents", "multiplexer", "diversio"]
     }
   ]
 }

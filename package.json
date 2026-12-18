@@ -18,7 +18,8 @@
       "pi-packages/pi-timestamps/extensions",
       "pi-packages/skills-bridge/extensions",
       "pi-packages/oh-my-pi/extensions",
-      "pi-packages/agent-session/extensions"
+      "pi-packages/agent-session/extensions",
+      "pi-packages/rex-agents/extensions"
     ],
     "skills": [
       "pi-packages/dev-workflow/skills"

@@ -65,6 +65,7 @@ PLUGINS=(
   login-cta-attribution-skill
   frontend
   agent-session
+  rex-agents
 )
 
 for plugin in "${PLUGINS[@]}"; do
@@ -109,6 +110,7 @@ PLUGINS=(
   login-cta-attribution-skill
   frontend
   agent-session
+  rex-agents
 )
 
 for plugin in "${PLUGINS[@]}"; do
@@ -480,6 +482,7 @@ SKILLS=(
   login-cta-attribution-skill
   frontend
   agent-session
+  rex-agents
 )
 
 for skill in "${SKILLS[@]}"; do

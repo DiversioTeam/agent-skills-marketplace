@@ -1,0 +1,8 @@
+{
+  "name": "rex-agents",
+  "version": "0.1.0",
+  "description": "Cross-harness peer discovery, messaging, spawning, parallel fan-out, and subagent orchestration for AI coding agents running in Rex.",
+  "author": {
+    "name": "Diversio Devs"
+  }
+}

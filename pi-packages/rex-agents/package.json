@@ -1,0 +1,17 @@
+{
+  "name": "rex-agents",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Registers interactive Pi sessions inside Rex with @diversio/rex-agents for exact cross-harness peer discovery, transcript peeking, and messaging.",
+  "keywords": ["pi-package", "rex", "rex-agents", "agents"],
+  "files": ["extensions/", "tests/", "README.md"],
+  "scripts": {
+    "test": "node --test tests/rex-agents.test.mjs"
+  },
+  "pi": {
+    "extensions": ["./extensions/rex-agents/index.ts"]
+  },
+  "peerDependencies": {
+    "@mariozechner/pi-coding-agent": "*"
+  }
+}

@@ -12,6 +12,17 @@ when command files change.
     line, using the `agent-session` skill's hook script.
   - Pi install: `pi install git:github.com/DiversioTeam/agent-skills-marketplace`
   - Package path: `pi-packages/agent-session`
+- `rex-agents` (plugin + pi package)
+  - Purpose: cross-harness peer discovery, zero-interruption transcript peeking,
+    collision-free two-way messaging, parallel multi-harness fan-out, and
+    subagent orchestration across Claude Code, Codex, Antigravity CLI, Pi,
+    OpenCode, and Aider inside Rex (`@diversio/rex-agents` CLI + Pi session
+    registry extension).
+  - Claude install: `claude plugin install rex-agents@diversiotech`
+  - Pi install: `pi install git:github.com/DiversioTeam/agent-skills-marketplace`
+  - Skill path: `plugins/rex-agents/skills/rex-agents`
+  - Package path: `pi-packages/rex-agents`
+  - Slash commands: `/rex-agents:rex-agents`
 - `ci-status` (pi package)
   - Purpose: pi-native CI status extension with GitHub Actions and CircleCI
     status discovery, auto-watch after pushes, widget/status rendering,
