@@ -13,6 +13,7 @@ Pi-native packages that extend pi with tools, commands, skills, and UI widgets.
 | [`oh-my-pi`](./oh-my-pi) | Pi-native cmux integration with notifications, readable split commands, and workspace tabs |
 | [`pi-monitor`](./pi-monitor) | Approved, session-owned background scripts with bounded stdout events delivered mid-run or when idle, list/stop tools, and process-group cleanup |
 | [`pi-timestamps`](./pi-timestamps) | Adds subtle per-turn transcript timing rows for exact timestamps and reply-start timing, plus a playful live status line for the newest turn |
+| [`rex-agents`](./rex-agents) | Registers interactive Pi sessions inside Rex with `@diversio/rex-agents` for exact cross-harness peer discovery, transcript peeking, and messaging |
 | [`skills-bridge`](./skills-bridge) | Selects marketplace roots through environment/config overrides or checkout discovery, then lets Pi load `plugins/*/skills/` using native filtering |
 
 ## Install
