@@ -5,7 +5,7 @@ Registers interactive Pi sessions running inside **[Rex](https://www.superlogica
 ## Behavior & Safety
 
 - **Zero stdout writes:** Pi `1.7+` (`@earendil-works/pi-tui`) already emits native OSC 7501 (`program_status`) and OSC 7577 (`program_resume`) sequences. This extension never writes escape sequences to `stdout`, keeping `pi --mode rpc`, `pi --mode json`, and `pi -p` streams completely untouched.
-- **Lifecycle-scoped deduplication:** Uses a per-API `WeakSet` plus an active-instance owner token (`v2` protocol, shared with `@diversio/rex-agents@0.2.0+`) cleared on `session_shutdown` so `/reload` cleanly re-registers listeners on the replacement Pi API instance without duplicate writes across reloads.
+- **Lifecycle-scoped deduplication:** Uses a per-API `WeakSet` plus an active-instance owner token (`v2` protocol, shared with `@diversio/rex-agents@0.2.0+`) cleared on `session_shutdown` so `/reload` cleanly re-registers listeners on the replacement Pi API instance without duplicate writes across reloads. If you still have the standalone `@diversio/rex-agents@0.1.0` Pi extension loaded, upgrade it to `0.2.0+` or load only one copy.
 - **Private registry (`0700` / `0600`):** Writes `{ blockId, pid, processStartSig, harness: "pi", sessionId, transcriptPath, cwd }` under `${XDG_STATE_HOME:-~/.local/state}/rex-agents/registry/` only when `$REX_BLOCK` is set in interactive TUI mode.
 
 ## Install
