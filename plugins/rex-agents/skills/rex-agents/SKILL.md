@@ -7,7 +7,11 @@ description: "Discover, read, message, spawn, fan out across, and safely close p
 
 Use `rex-agents` whenever the user wants you to inspect, read from, talk to, spin up, fan out across, or clean up other AI coding agents (`claude`, `codex`, `agy`, `pi`, `opencode`, `aider`) running in Rex.
 
-> **Locate the CLI:** Run `rex-agents` directly if on `PATH`; otherwise read `.rex-agents-managed.json` in this skill folder and run `node <cliEntry> ...`. If a command sandbox blocks access to the Rex Unix socket (`SANDBOX_RESTRICTED`), re-run that command with sandbox bypass / socket permission.
+> **Prerequisites & Locating the CLI:**
+> 1. Check `command -v rex-agents` on `PATH`.
+> 2. If not on `PATH`, check whether `.rex-agents-managed.json` exists in this skill folder (written by `rex-agents setup`) and points to an existing `cliEntry`; if so, run `node <cliEntry> ...`.
+> 3. If **neither** exists (for example, on a fresh marketplace plugin install without the CLI installed), **stop and tell the user to install `@diversio/rex-agents` first** (`brew tap DiversioTeam/tap && brew install rex-agents && rex-agents setup`, or `npm install -g @diversio/rex-agents && rex-agents setup`, then verify with `rex-agents doctor`). Do not improvise raw `rex send` or `rex block close` commands against human-owned panes.
+> 4. If a command sandbox blocks access to the Rex Unix socket (`SANDBOX_RESTRICTED`), re-run that command with sandbox bypass / socket permission.
 
 ## Progressive Trigger Map (User Request -> `rex-agents` Action)
 
