@@ -295,6 +295,17 @@ when command files change.
   - Slash commands: `/terraform:pre-commit`, `/terraform:atomic-commit`,
     `/terraform:check-pr`
 
+- `usability-benchmark`
+  - Purpose: make agents measure whether people can get their job done with
+    what they build, not only whether tests pass. Write `USABILITY.md` first
+    (people, jobs, opposites, empty and many, undo, two people at once), agree
+    it with the human, try the real thing as a newcomer, and report an honest
+    scoreboard within a stated time limit. Experimental and opt-in; trial
+    results are in `references/trial-report.md`.
+  - Claude install: `claude plugin install usability-benchmark@diversiotech`
+  - Skill path: `plugins/usability-benchmark/skills/usability-benchmark`
+  - Slash commands: `/usability-benchmark:benchmark`
+
 ## Documentation And Planning
 
 - `agent-session`

@@ -66,6 +66,7 @@ PLUGINS=(
   frontend
   agent-session
   rex-agents
+  usability-benchmark
 )
 
 for plugin in "${PLUGINS[@]}"; do
@@ -111,6 +112,7 @@ PLUGINS=(
   frontend
   agent-session
   rex-agents
+  usability-benchmark
 )
 
 for plugin in "${PLUGINS[@]}"; do
@@ -418,7 +420,8 @@ python3 "$CODEX_HOME/skills/.system/skill-installer/scripts/install-skill-from-g
     plugins/terraform/skills/terraform-pr-workflow \
     plugins/login-cta-attribution-skill/skills/login-cta-attribution-skill \
     plugins/frontend/skills/frontend \
-    plugins/agent-session/skills/agent-session
+    plugins/agent-session/skills/agent-session \
+    plugins/usability-benchmark/skills/usability-benchmark
 ```
 
 The installer does not overwrite existing skill directories. Remove or move an
@@ -483,6 +486,7 @@ SKILLS=(
   frontend
   agent-session
   rex-agents
+  usability-benchmark
 )
 
 for skill in "${SKILLS[@]}"; do
