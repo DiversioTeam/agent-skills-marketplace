@@ -8,15 +8,15 @@ A guide that makes a coding agent measure whether people can **get their job don
 
 Files in this folder:
 
-- `GUIDE.md`: the guide (2,900 words). Put it in a project at `docs/usability-guide.md`.
-- `SNIPPET.md`: 156 words for `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` that points the agent to the guide.
-- `EVIDENCE.md`: every claim with its source, how strong it is, and what is only our judgement.
-- `REPORT.md`: this page.
+- `guide.md`: the guide (2,900 words). Installed in a project as `docs/usability-guide.md`.
+- `snippet.md`: 156 words for `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` that points the agent to the guide.
+- `evidence.md`: every claim with its source, how strong it is, and what is only our judgement.
+- `trial-report.md`: this page.
 
 ## How it was made
 
 1. Three models (GPT-6.3 Astra, Claude Fable 5.2, Gemini 4 Carbon) each researched and drafted rules, and reviewed each other's drafts three times. An outside model reviewed it once more. Six drafts in all.
-2. Every source was opened and checked. Five sentences that claimed more than their source were narrowed (see `EVIDENCE.md`).
+2. Every source was opened and checked. Five sentences that claimed more than their source were narrowed (see `evidence.md`).
 3. The guide was tried on three small products, each built by the models with and without it. A **fresh tester** that never saw the code or the guide then tried 16 hidden everyday tasks in each build, using only a screen, mouse and keyboard, or only the command. I also checked saved data directly.
 
 ## Results
@@ -76,7 +76,7 @@ The testers' marks are not fully consistent across builds. Four separate edits, 
 | All three models' guided apps pass the blind test | **Not met.** Only Astra finished with the final draft. |
 | Works on a different kind of product | **Met.** Command line as well as web. |
 | The time it adds is reasonable | **Not met** for Fable and Carbon; a judgement for Astra. |
-| Every claim sourced, or marked as judgement | **Met** (`EVIDENCE.md`). |
+| Every claim sourced, or marked as judgement | **Met** (`evidence.md`). |
 | Nothing private in it | **Met.** Invented examples only, checked by search. |
 
 **Verdict: publish as an experimental, opt-in workflow, not as a default.** The outside review agreed: yes, with changes. Those changes are made (below) but not yet tested.

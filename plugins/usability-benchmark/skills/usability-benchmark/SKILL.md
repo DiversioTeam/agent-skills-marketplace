@@ -1,6 +1,6 @@
 ---
 name: usability-benchmark
-description: "Measure whether people can get their job done with what you build, not only whether tests pass. Use before building or changing anything a person sees, types, clicks, reads, waits for or runs (a screen, a command, an error message, an API, a chat reply), when asked for a usability benchmark, usability check, newcomer test or 'does this actually work for people', or to install the usability guide in a repository."
+description: "Run an explicitly requested usability benchmark: measure whether people can get their job done with what is built, not only whether tests pass. Use only when the user asks for a usability benchmark, usability check or newcomer test, invokes /usability-benchmark:benchmark, or asks to install the usability guide in a repository. Repositories that adopt the guide get always-on behaviour from their own AGENTS.md snippet, not from this skill."
 allowed-tools: Bash Read Write Edit Grep Glob
 ---
 
@@ -10,12 +10,19 @@ Passing tests don't show that somebody got their job done. This skill makes you
 write down what people must be able to do, agree it with your human, try the
 real thing as a newcomer would, and report an honest scoreboard.
 
+## Arguments
+
+- `--small`, `--feature`, `--whole-product`: use this size instead of choosing one.
+- `--limit <minutes>`: the total time limit. Without it, propose one.
+- `--install`: don't run a benchmark. Follow "Installing it in a repository"
+  below and do nothing else.
+
 ## Before anything else
 
-Read `references/guide.md` (next to this file) in full. It is the source of truth for sizes,
-limits, what to build unasked, the rules for a try, the marks and the
-scoreboard. Don't work from this page or from memory. Re-read it when a
-session resumes or older messages are trimmed.
+Read `references/guide.md` (next to this file) in full. It is the source of
+truth for sizes, limits, what to build unasked, the rules for a try, the marks
+and the scoreboard. Don't work from this page or from memory. Re-read it when
+a session resumes or older messages are trimmed.
 
 ## The loop
 
@@ -39,9 +46,15 @@ session resumes or older messages are trimmed.
 
 ## Installing it in a repository
 
-When asked to install or adopt it: copy `references/guide.md` to
-`docs/usability-guide.md` and append `references/snippet.md` to `AGENTS.md`
-(or `CLAUDE.md` / `GEMINI.md`). Show the diff and change nothing else.
+1. Copy `references/guide.md` to `docs/usability-guide.md`, replacing an
+   older copy.
+2. Put `references/snippet.md` in `AGENTS.md`; create `AGENTS.md` if missing.
+   Use `CLAUDE.md` or `GEMINI.md` only when there is no `AGENTS.md` and that
+   file holds real instructions. Never append to a file that is only an
+   `@AGENTS.md` pointer.
+3. If a `## Usability` section already exists, replace it instead of adding a
+   second one.
+4. Show the diff and change nothing else.
 
 ## What it is and isn't
 
