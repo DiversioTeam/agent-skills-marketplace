@@ -1,7 +1,7 @@
 # Distribution Runbook
 
 Use this file for installation, uninstallation, and reinstall workflows across
-Claude Code, Pi, and Codex.
+Claude Code, Pi, Codex, and the Antigravity CLI.
 
 ## Claude Code Marketplace
 
@@ -495,3 +495,82 @@ done
 ```
 
 Restart Codex after uninstalling and reinstalling skills.
+
+## Antigravity CLI Skill Installation
+
+The Antigravity CLI (`agy`) has no marketplace or skill installer. It reads
+global skills from `~/.gemini/skills/` (also `~/.gemini/antigravity-cli/skills/`;
+the Antigravity desktop app reads neither), plus `.agents/skills/` in the
+workspace and its parents up to the repository root. Each skill is a folder with
+a `SKILL.md`, so installing means copying the skill folders from this repo.
+See the [Antigravity skills docs](https://antigravity.google/docs/skills.md).
+
+These commands copy from a fresh clone of `main`, so the list never goes stale.
+Set `AGY_SKILLS_DIR` to use another location, and change `--branch` to pin a
+branch or tag.
+
+### Install all Diversio skills
+
+```bash
+AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
+SRC="$(mktemp -d)"
+git clone --quiet --depth 1 --branch main \
+  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"
+
+mkdir -p "$AGY_SKILLS_DIR"
+for skill_dir in "$SRC"/plugins/*/skills/*/; do
+  [ -f "$skill_dir/SKILL.md" ] || continue
+  skill="$(basename "$skill_dir")"
+  # rex-agents manages its own copy in ~/.agents/skills (`rex-agents setup`).
+  [ "$skill" = rex-agents ] && command -v rex-agents >/dev/null && continue
+  rm -rf "$AGY_SKILLS_DIR/$skill"
+  cp -R "$skill_dir" "$AGY_SKILLS_DIR/$skill"
+done
+rm -rf "$SRC"
+```
+
+Run `/skills reload` in `agy`, or start a new conversation, to pick them up.
+Run the same commands again to update: each Diversio skill folder is replaced,
+and skills from elsewhere are left alone.
+
+If you already have the upstream `visual-explainer` skill in
+`$AGY_SKILLS_DIR`, the loop replaces it with this repo's version. Move it aside
+first if you want to keep it.
+
+### Install a single skill
+
+```bash
+AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
+SRC="$(mktemp -d)"
+git clone --quiet --depth 1 --branch main \
+  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"
+
+mkdir -p "$AGY_SKILLS_DIR"
+rm -rf "$AGY_SKILLS_DIR/monty-code-review"
+cp -R "$SRC/plugins/monty-code-review/skills/monty-code-review" \
+  "$AGY_SKILLS_DIR/monty-code-review"
+rm -rf "$SRC"
+```
+
+Use the [plugin catalog](../plugins/catalog.md) for every skill path.
+
+### Uninstall all Diversio Antigravity skills
+
+This removes only folders named after a skill in this repo:
+
+```bash
+AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
+SRC="$(mktemp -d)"
+git clone --quiet --depth 1 --branch main \
+  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"
+
+for skill_dir in "$SRC"/plugins/*/skills/*/; do
+  [ -f "$skill_dir/SKILL.md" ] || continue
+  skill="$(basename "$skill_dir")"
+  [ "$skill" = rex-agents ] && command -v rex-agents >/dev/null && continue
+  rm -rf "$AGY_SKILLS_DIR/$skill"
+done
+rm -rf "$SRC"
+```
+
+Run `/skills reload` in `agy` afterwards.

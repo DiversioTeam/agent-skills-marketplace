@@ -1,6 +1,6 @@
 # Agent Skills Marketplace
 
-Diversio's shared agent workflows for Claude Code, Pi, and Codex.
+Diversio's shared agent workflows for Claude Code, Pi, Codex, and the Antigravity CLI.
 
 **Browse the rendered docs and tools at
 [engineering.diversio.com](https://engineering.diversio.com).**
@@ -25,8 +25,8 @@ or skill. Use the [Pi package index](pi-packages/README.md) to see Pi commands,
 shortcuts, and package-specific documentation.
 
 Each runtime installs independently: `pi install` changes only Pi settings,
-Claude Code plugins use the Claude marketplace, and Codex skills use the Codex
-installer.
+Claude Code plugins use the Claude marketplace, Codex skills use the Codex
+installer, and Antigravity CLI skills are copied into `~/.gemini/skills`.
 
 ## Install
 
@@ -107,6 +107,27 @@ has the complete Codex
 [uninstall-all](docs/runbooks/distribution.md#uninstall-all-diversio-codex-skills)
 commands, every skill path, pinning guidance, and the replacement workflow.
 
+### Antigravity CLI
+
+`agy` has no skill installer; copy every skill folder from `main` into its
+global skills folder:
+
+```bash
+AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
+SRC="$(mktemp -d)"
+git clone --quiet --depth 1 https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"
+mkdir -p "$AGY_SKILLS_DIR"
+for d in "$SRC"/plugins/*/skills/*/; do
+  [ -f "$d/SKILL.md" ] || continue
+  rm -rf "$AGY_SKILLS_DIR/$(basename "$d")" && cp -R "$d" "$AGY_SKILLS_DIR/$(basename "$d")"
+done
+rm -rf "$SRC"
+```
+
+Run `/skills reload` in `agy`. The
+[distribution runbook](docs/runbooks/distribution.md#antigravity-cli-skill-installation)
+has single-skill, update and uninstall-all commands.
+
 ## Uninstall
 
 ### Claude Code
@@ -141,6 +162,14 @@ installed skill directory, then restart Codex:
 ```bash
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 rm -rf "$CODEX_HOME/skills/monty-code-review"
+```
+
+### Antigravity CLI
+
+Remove the skill folder, then run `/skills reload` in `agy`:
+
+```bash
+rm -rf "${AGY_SKILLS_DIR:-$HOME/.gemini/skills}/monty-code-review"
 ```
 
 For bulk uninstall commands and scope troubleshooting, use the
