@@ -115,12 +115,21 @@ global skills folder:
 ```bash
 AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
 SRC="$(mktemp -d)"
-git clone --quiet --depth 1 https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"
-mkdir -p "$AGY_SKILLS_DIR"
-for d in "$SRC"/plugins/*/skills/*/; do
-  [ -f "$d/SKILL.md" ] || continue
-  rm -rf "$AGY_SKILLS_DIR/$(basename "$d")" && cp -R "$d" "$AGY_SKILLS_DIR/$(basename "$d")"
-done
+if git clone --quiet --depth 1 --branch main \
+  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"; then
+  mkdir -p "$AGY_SKILLS_DIR"
+  for skill_dir in "$SRC"/plugins/*/skills/*/; do
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    skill="$(basename "$skill_dir")"
+    # `rex-agents setup` keeps its own copy in ~/.agents/skills, which agy also reads.
+    [ "$skill" = rex-agents ] &&
+      [ -f "$HOME/.agents/skills/rex-agents/.rex-agents-managed.json" ] && continue
+    rm -rf "$AGY_SKILLS_DIR/$skill"
+    cp -R "$skill_dir" "$AGY_SKILLS_DIR/$skill"
+  done
+else
+  echo "Could not download the skills; nothing was changed." >&2
+fi
 rm -rf "$SRC"
 ```
 

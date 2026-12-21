@@ -514,24 +514,30 @@ branch or tag.
 ```bash
 AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
 SRC="$(mktemp -d)"
-git clone --quiet --depth 1 --branch main \
-  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"
-
-mkdir -p "$AGY_SKILLS_DIR"
-for skill_dir in "$SRC"/plugins/*/skills/*/; do
-  [ -f "$skill_dir/SKILL.md" ] || continue
-  skill="$(basename "$skill_dir")"
-  # rex-agents manages its own copy in ~/.agents/skills (`rex-agents setup`).
-  [ "$skill" = rex-agents ] && command -v rex-agents >/dev/null && continue
-  rm -rf "$AGY_SKILLS_DIR/$skill"
-  cp -R "$skill_dir" "$AGY_SKILLS_DIR/$skill"
-done
+if git clone --quiet --depth 1 --branch main \
+  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"; then
+  mkdir -p "$AGY_SKILLS_DIR"
+  for skill_dir in "$SRC"/plugins/*/skills/*/; do
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    skill="$(basename "$skill_dir")"
+    # `rex-agents setup` keeps its own copy in ~/.agents/skills, which agy also reads.
+    [ "$skill" = rex-agents ] &&
+      [ -f "$HOME/.agents/skills/rex-agents/.rex-agents-managed.json" ] && continue
+    rm -rf "$AGY_SKILLS_DIR/$skill"
+    cp -R "$skill_dir" "$AGY_SKILLS_DIR/$skill"
+  done
+else
+  echo "Could not download the skills; nothing was changed." >&2
+fi
 rm -rf "$SRC"
 ```
 
 Run `/skills reload` in `agy`, or start a new conversation, to pick them up.
 Run the same commands again to update: each Diversio skill folder is replaced,
-and skills from elsewhere are left alone.
+and skills from elsewhere are left alone. Nothing changes if the clone fails.
+`rex-agents` is skipped when `rex-agents setup` already manages a copy (its
+folder holds `.rex-agents-managed.json`); otherwise it is installed like any
+other skill.
 
 If you already have the upstream `visual-explainer` skill in
 `$AGY_SKILLS_DIR`, the loop replaces it with this repo's version. Move it aside
@@ -542,34 +548,43 @@ first if you want to keep it.
 ```bash
 AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
 SRC="$(mktemp -d)"
-git clone --quiet --depth 1 --branch main \
-  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"
-
-mkdir -p "$AGY_SKILLS_DIR"
-rm -rf "$AGY_SKILLS_DIR/monty-code-review"
-cp -R "$SRC/plugins/monty-code-review/skills/monty-code-review" \
-  "$AGY_SKILLS_DIR/monty-code-review"
+if git clone --quiet --depth 1 --branch main \
+  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC" &&
+  [ -f "$SRC/plugins/monty-code-review/skills/monty-code-review/SKILL.md" ]; then
+  mkdir -p "$AGY_SKILLS_DIR"
+  rm -rf "$AGY_SKILLS_DIR/monty-code-review"
+  cp -R "$SRC/plugins/monty-code-review/skills/monty-code-review" \
+    "$AGY_SKILLS_DIR/monty-code-review"
+else
+  echo "Could not download the skills; nothing was changed." >&2
+fi
 rm -rf "$SRC"
 ```
 
-Use the [plugin catalog](../plugins/catalog.md) for every skill path.
+The installed copy is replaced only after the clone succeeds and the skill's
+`SKILL.md` is present. Use the [plugin catalog](../plugins/catalog.md) for every
+skill path.
 
 ### Uninstall all Diversio Antigravity skills
 
-This removes only folders named after a skill in this repo:
+This removes only folders named after a skill in this repo, including a
+`rex-agents` copy made by the install loop. A copy managed by `rex-agents setup`
+(it holds `.rex-agents-managed.json`) is kept; remove that with the CLI.
 
 ```bash
 AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
 SRC="$(mktemp -d)"
-git clone --quiet --depth 1 --branch main \
-  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"
-
-for skill_dir in "$SRC"/plugins/*/skills/*/; do
-  [ -f "$skill_dir/SKILL.md" ] || continue
-  skill="$(basename "$skill_dir")"
-  [ "$skill" = rex-agents ] && command -v rex-agents >/dev/null && continue
-  rm -rf "$AGY_SKILLS_DIR/$skill"
-done
+if git clone --quiet --depth 1 --branch main \
+  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"; then
+  for skill_dir in "$SRC"/plugins/*/skills/*/; do
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    skill="$(basename "$skill_dir")"
+    [ -f "$AGY_SKILLS_DIR/$skill/.rex-agents-managed.json" ] && continue
+    rm -rf "$AGY_SKILLS_DIR/$skill"
+  done
+else
+  echo "Could not download the skills; nothing was changed." >&2
+fi
 rm -rf "$SRC"
 ```
 
