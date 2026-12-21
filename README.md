@@ -1,6 +1,6 @@
 # Agent Skills Marketplace
 
-Diversio's shared agent workflows for Claude Code, Pi, and Codex.
+Diversio's shared agent workflows for Claude Code, Pi, Codex, and the Antigravity CLI.
 
 **Browse the rendered docs and tools at
 [engineering.diversio.com](https://engineering.diversio.com).**
@@ -25,8 +25,8 @@ or skill. Use the [Pi package index](pi-packages/README.md) to see Pi commands,
 shortcuts, and package-specific documentation.
 
 Each runtime installs independently: `pi install` changes only Pi settings,
-Claude Code plugins use the Claude marketplace, and Codex skills use the Codex
-installer.
+Claude Code plugins use the Claude marketplace, Codex skills use the Codex
+installer, and Antigravity CLI skills are copied into `~/.gemini/skills`.
 
 ## Install
 
@@ -107,6 +107,39 @@ has the complete Codex
 [uninstall-all](docs/runbooks/distribution.md#uninstall-all-diversio-codex-skills)
 commands, every skill path, pinning guidance, and the replacement workflow.
 
+### Antigravity CLI
+
+`agy` has no skill installer; copy every skill folder from `main` into its
+global skills folder:
+
+```bash
+AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
+SRC="$(mktemp -d)"
+if git clone --quiet --depth 1 --branch main \
+  https://github.com/DiversioTeam/agent-skills-marketplace.git "$SRC"; then
+  mkdir -p "$AGY_SKILLS_DIR"
+  for skill_dir in "$SRC"/plugins/*/skills/*/; do
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    skill="$(basename "$skill_dir")"
+    # `rex-agents setup` keeps its own copy in ~/.agents/skills, which agy also reads.
+    [ "$skill" = rex-agents ] &&
+      [ -f "$HOME/.agents/skills/rex-agents/.rex-agents-managed.json" ] && continue
+    rm -rf "$AGY_SKILLS_DIR/$skill"
+    cp -R "$skill_dir" "$AGY_SKILLS_DIR/$skill"
+  done
+else
+  echo "Could not download the skills; nothing was changed." >&2
+fi
+rm -rf "$SRC"
+```
+
+Run `/skills reload` in `agy` after installation. The
+[distribution runbook](docs/runbooks/distribution.md#antigravity-cli-skill-installation)
+has the complete Antigravity
+[install-all](docs/runbooks/distribution.md#install-all-diversio-antigravity-skills) and
+[uninstall-all](docs/runbooks/distribution.md#uninstall-all-diversio-antigravity-skills)
+commands, single-skill installs, pinning guidance, and the update workflow.
+
 ## Uninstall
 
 ### Claude Code
@@ -141,6 +174,14 @@ installed skill directory, then restart Codex:
 ```bash
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
 rm -rf "$CODEX_HOME/skills/monty-code-review"
+```
+
+### Antigravity CLI
+
+Remove the skill folder, then run `/skills reload` in `agy`:
+
+```bash
+rm -rf "${AGY_SKILLS_DIR:-$HOME/.gemini/skills}/monty-code-review"
 ```
 
 For bulk uninstall commands and scope troubleshooting, use the
