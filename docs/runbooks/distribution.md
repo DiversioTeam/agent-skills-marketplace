@@ -509,7 +509,7 @@ These commands copy from a fresh clone of `main`, so the list never goes stale.
 Set `AGY_SKILLS_DIR` to use another location, and change `--branch` to pin a
 branch or tag.
 
-### Install all Diversio skills
+### Install all Diversio Antigravity skills
 
 ```bash
 AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"
@@ -537,7 +537,7 @@ If you already have the upstream `visual-explainer` skill in
 `$AGY_SKILLS_DIR`, the loop replaces it with this repo's version. Move it aside
 first if you want to keep it.
 
-### Install a single skill
+### Install a single Antigravity skill
 
 ```bash
 AGY_SKILLS_DIR="${AGY_SKILLS_DIR:-$HOME/.gemini/skills}"

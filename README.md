@@ -124,9 +124,12 @@ done
 rm -rf "$SRC"
 ```
 
-Run `/skills reload` in `agy`. The
+Run `/skills reload` in `agy` after installation. The
 [distribution runbook](docs/runbooks/distribution.md#antigravity-cli-skill-installation)
-has single-skill, update and uninstall-all commands.
+has the complete Antigravity
+[install-all](docs/runbooks/distribution.md#install-all-diversio-antigravity-skills) and
+[uninstall-all](docs/runbooks/distribution.md#uninstall-all-diversio-antigravity-skills)
+commands, single-skill installs, pinning guidance, and the update workflow.
 
 ## Uninstall
 
