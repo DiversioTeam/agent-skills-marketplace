@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/assets/agent-skills-logo.png" alt="Agent Skills logo" width="180" />
+</p>
+
 # Agent Skills Marketplace
 
 Diversio's shared agent workflows for Claude Code, Pi, Codex, and the Antigravity CLI.
