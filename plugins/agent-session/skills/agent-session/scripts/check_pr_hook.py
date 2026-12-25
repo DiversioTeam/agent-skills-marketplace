@@ -467,14 +467,19 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             continue
         head = rem_words[0]
 
-        # Allowlist 1: pure `unset`
+        # Allowlist 1: pure `unset` (expand operands; fail closed if any operand is dynamic or non-identifier).
         if head == "unset":
             if prev_op == "&&" and not prior_all_state_setup:
                 bail()
                 continue
-            for name in rem_words[1:]:
-                if not name.startswith("-"):
-                    variables.pop(name, None)
+            for rw in rem_raw[1:]:
+                _, exp_name = _expand_word_fragments(rw, variables if linear_ok else None)
+                if exp_name in ("-v", "--"):
+                    continue
+                if exp_name.startswith("-") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", exp_name):
+                    bail()
+                    break
+                variables.pop(exp_name, None)
             continue
 
         # Allowlist 2: pure `cd` / `pushd`
@@ -521,13 +526,13 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             continue
 
         # Any other command (e.g. `printf -v`, `eval`, `source`, `read`, `F=plain 2>/dev/null`, `S=/good true`,
-        # `export S+=/bad`, `echo ...`) is outside the allowlist: clear tracked variables so arbitrary commands or
-        # builtins can never leave stale values behind. If it mutates shell state or looks like an unrecognized
-        # body-writing command, fail closed altogether.
+        # `export S+=/bad`, `env -u FOO gh ...`, `echo ...`) is outside the allowlist: fail closed if it mutates
+        # shell state or looks like an unrecognized wrapped body-writing invocation; otherwise clear tracked variables.
         if (
             head in ("export", "declare", "typeset", "local", "readonly", "read")
             or ANY_MUTATION.match(rem_raw[0])
             or any("+=" in rw for rw in raw_slice)
+            or (_writes_description(text, command) and head not in ("echo", "printf", ":"))
         ):
             bail()
             continue

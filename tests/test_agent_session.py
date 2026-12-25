@@ -2134,6 +2134,9 @@ class PrBodyAndHookTests(unittest.TestCase):
                 f'S="/bad"; export S="{root}" F="$S"\ngh pr edit 8 {repo} -F "$F/my prs/f1.md"',
                 f'S="{root}"; printf -v S "/bad"\ngh pr edit 8 {repo} -F "$S/my prs/f1.md"',
                 f'gh pr edit 7 {repo} -F "{linked}"\nenv gh pr edit 8 {repo} -F "{plain}"',
+                f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; env -u GH_DEBUG gh pr edit 8 {repo} -F "{plain}"',
+                f'S="{root}"; U="S"; unset "$U"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; unset "$UNKNOWN"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
                 f'( gh pr edit 7 {repo} -F "{linked}" &&\n  gh pr edit 8 {repo} -F "{plain}" ) >/dev/null',
             ]
             for cmd in blocked:
