@@ -2138,18 +2138,67 @@ class PrBodyAndHookTests(unittest.TestCase):
                 f'S="{root}"; U="S"; unset "$U"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
                 f'S="{root}"; unset "$UNKNOWN"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
                 f'( gh pr edit 7 {repo} -F "{linked}" &&\n  gh pr edit 8 {repo} -F "{plain}" ) >/dev/null',
+                f'S="/bad"\necho $\'a\\\'; S="{root}"; # \'\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"\ncd /nonexistent && S="{root}"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"\nunset EUID && S="{root}"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'f(){{\n  cd "{prs}"\n}}>/dev/null\nF="f1.md"\ngh pr create {repo} --title T --body-file "$F"',
+                f'S=("{root}"); gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
             ]
             for cmd in blocked:
                 self.assertIsNotNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)
 
+            # Unquoted `$S` IFS word-splitting, globbing, `eval`/`source`/`.`/`builtin`/`command` stale cwd,
+            # wrapper `--chdir`, `cd -P`, and post-expansion / quoted / `@~` / modified-HOME tilde bypasses MUST block.
+            (prs / "plain.md --draft").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "[z]*.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "-P").mkdir()
+            (prs / "-P" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            from unittest import mock
+            with mock.patch.dict(os.environ, {"HOME": str(prs)}):
+                cwd_blocked = [
+                    f'S="plain.md --draft"; gh pr create {repo} --title T --body-file $S',
+                    f'S="[z]*.md"; gh pr create {repo} --title T --body-file $S',
+                    f'eval "cd /bad"; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'source ./script.sh; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'. ./script.sh; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'builtin cd /bad; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'command cd /bad; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'F="f1.md"; env --chdir=/bad gh pr create {repo} --title T --body-file "$F"',
+                    f'cd -P && F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'S="~"; gh pr create {repo} --title T --body-file "$S/f1.md"',
+                    f'S="~"; cd "$S"; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'S="~"; gh api -X PATCH {pulls} -F body=@"$S/f1.md"',
+                    f'gh api -X PATCH {pulls} -F body=@~/f1.md',
+                    f'HOME="/bad"; cd ~; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                ]
+                for cmd in cwd_blocked:
+                    self.assertIsNotNone(check_pr_hook.decide(cmd, prs), cmd)
+                # Tilde checks from a dir without `f1.md` (while `HOME=prs` DOES contain `f1.md`),
+                # proving `~` never expands when quoted, after `@`, or produced by variable expansion.
+                home_blocked = [
+                    f'S="~"; gh pr create {repo} --title T --body-file "$S/f1.md"',
+                    f'S="~"; cd "$S"; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'cd "~" && gh pr create {repo} --title T --body-file f1.md',
+                    f'S="~"; gh api -X PATCH {pulls} -F body=@"$S/f1.md"',
+                    f'gh api -X PATCH {pulls} -F body=@~/f1.md',
+                    f'HOME="/bad"; cd ~; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                ]
+                for cmd in home_blocked:
+                    self.assertIsNotNone(check_pr_hook.decide(cmd, Path(directory)), cmd)
+
             # Here-string (<<<) must NOT swallow subsequent lines, trailing `#` comments work,
             # unrelated single-quoted '$S/...' earlier in the command must NOT block double-quoted "$S/...",
-            # and multi-line double-quoted strings containing `#` must NOT eat the subsequent `gh` call.
+            # multi-line double-quoted strings containing `#`, heredoc lines ending in `\`,
+            # and non-gh commands mentioning `gh pr create` in quotes MUST still pass.
             extra_allowed = [
                 f'cat <<< "note"\nS="{root}" # scratch dir\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
                 f'echo \'$S/my prs/f1.md\'; S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
                 f'S="{root}"; gh pr create {repo} --title T --body-file="$S/my prs/f1.md"',
                 f'echo "Creating PR:\n# Details" && gh pr create {repo} --title T --body-file "{linked}" && echo "Done\nFooter"',
+                f'cat <<EOF >/dev/null\nkeep \\\nEOF\ngh pr create {repo} --title T --body-file "{linked}"',
+                f'git commit -m \'Explain gh pr create flags\' && gh pr create {repo} --title T --body-file "{linked}"',
+                f'(echo "running gh pr create") && gh pr create {repo} --title T --body-file "{linked}"',
+                f'echo "running gh pr create" | cat && gh pr create {repo} --title T --body-file "{linked}"',
             ]
             for cmd in extra_allowed:
                 self.assertIsNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)
@@ -2158,7 +2207,6 @@ class PrBodyAndHookTests(unittest.TestCase):
             self.assertIsNotNone(check_pr_hook.decide(f"cd ~- && gh pr create {repo} --title T --body plain", Path(directory)))
 
             # argv mode must NOT perform shell variable expansion even when $HOME points at a valid transcript dir
-            from unittest import mock
             with mock.patch.dict(os.environ, {"HOME": str(prs)}):
                 self.assertIsNotNone(
                     check_pr_hook.decide(
