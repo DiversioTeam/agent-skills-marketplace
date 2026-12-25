@@ -222,6 +222,8 @@ def _var_assignments(command: str, limit: int) -> dict[str, str]:
     variables: dict[str, str] = {k: os.environ[k] for k in SAFE_ENV_VARS if k in os.environ}
     raw_prefix = re.sub(r"\\\r?\n", " ", command[:limit])
     prefix = _strip_heredocs(raw_prefix)
+    # Strip unquoted `# ...` comments line-by-line BEFORE splitting segments so `# ignored; S=/good` never leaks.
+    prefix = "\n".join(_strip_comment(line) for line in prefix.splitlines())
     segs = _segments_with_ops(prefix)
     # If the slice right before `gh` does NOT end with a separator, the last segment is a per-command
     # env prefix on `gh` itself (e.g. `S=/good gh pr create`), NOT a persistent assignment before `gh`.
@@ -252,8 +254,9 @@ def _var_assignments(command: str, limit: int) -> dict[str, str]:
             _invalidate_mutated_names(text, variables)
             continue
         # Persistent assignment only when EVERY word is `NAME=VALUE` (never `S=/tmp other_cmd`).
+        # If any word is an append/mutation (`S+=/bad`, `declare`, `read`, etc.), invalidate mutated names.
         if not all(ASSIGN_WORD.match(w) for w in assign_slice):
-            if words[0] in ("declare", "typeset", "local", "readonly", "read"):
+            if words[0] in ("declare", "typeset", "local", "readonly", "read") or any(ANY_MUTATION.match(w) for w in assign_slice):
                 _invalidate_mutated_names(text, variables)
             continue
         for word, raw_word in zip(assign_slice, raw_slice):
@@ -270,10 +273,10 @@ def _var_assignments(command: str, limit: int) -> dict[str, str]:
     return variables
 
 
-def _tokens_with_quote(command: str) -> list[tuple[str, bool]] | None:
-    """Parse `command` into `(unquoted_word, is_pure_single_quoted)` pairs preserving quoting per token."""
-    out: list[tuple[str, bool]] = []
-    # Strip unquoted `#` comments line-by-line first so `# (` never unbalances parentheses across lines.
+def _tokens_with_expansion(command: str, variables: dict[str, str] | None = None) -> list[tuple[str, str]] | None:
+    """Parse `command` into `(literal_word, var_expanded_word)` pairs, expanding `$VAR` ONLY in double-quoted
+    and unquoted fragments (never inside single quotes like `'$S'/f.md` or backslash escapes like `\\$S/f.md`)."""
+    out: list[tuple[str, str]] = []
     decommented = "\n".join(_strip_comment(line) for line in command.splitlines())
     for _, seg in _segments_with_ops(decommented):
         clean = seg.strip()
@@ -285,14 +288,31 @@ def _tokens_with_quote(command: str) -> list[tuple[str, bool]] | None:
             if not match:
                 return None
             raw = match.group()
-            pure_single = len(raw) >= 2 and raw.startswith("'") and raw.endswith("'") and "'" not in raw[1:-1]
-            pieces = []
+            lit_pieces = []
+            exp_pieces = []
             for single, double, escaped, plain in PART.findall(raw):
                 if double:
-                    pieces.append(re.sub(r'\\([\\"])', r"\1", double))
+                    unesc = re.sub(r'\\([\\"])', r"\1", double)
+                    lit_pieces.append(unesc)
+                    if variables:
+                        # Respect escaped `\$` inside double quotes by expanding only unescaped `$VAR`/`${VAR}`.
+                        exp_pieces.append(re.sub(
+                            r'(?<!\\)(?:\\\\)*(\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*))',
+                            lambda m: m.group(0)[:-len(m.group(1))] + variables.get(m.group(2) or m.group(3), m.group(1)),
+                            unesc,
+                        ).replace(r"\$", "$"))
+                    else:
+                        exp_pieces.append(unesc.replace(r"\$", "$"))
+                elif single:
+                    lit_pieces.append(single)
+                    exp_pieces.append(single)
+                elif escaped:
+                    lit_pieces.append(escaped)
+                    exp_pieces.append(escaped)
                 else:
-                    pieces.append(single or escaped or plain)
-            out.append(("".join(pieces), pure_single))
+                    lit_pieces.append(plain)
+                    exp_pieces.append(_expand_known_vars(plain, variables) if variables else plain)
+            out.append(("".join(lit_pieces), "".join(exp_pieces)))
             index = SPACE.match(clean, match.end()).end()
     return out
 
@@ -303,21 +323,21 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
     """The PR body texts a command passes: inline `--body`/`-b` values (and `body=` API fields) and `--body-file` contents.
     An argv list keeps its own argument boundaries. Body files that cannot be read are added to `unreadable`."""
     if argv is not None:
-        token_pairs: list[tuple[str, bool]] = [(tok, False) for tok in argv]
+        token_pairs: list[tuple[str, str]] = [(tok, tok) for tok in argv]
     else:
-        parsed = _tokens_with_quote(command)
+        parsed = _tokens_with_expansion(command, variables)
         if parsed is not None:
             token_pairs = parsed
         else:
             try:
-                token_pairs = [(tok, False) for tok in shlex.split(command, posix=True)]
+                token_pairs = [(tok, tok) for tok in shlex.split(command, posix=True)]
             except ValueError:
                 return []
     tokens = [t for t, _ in token_pairs]
     texts = []
-    for index, (token, is_single) in enumerate(token_pairs):
+    for index, (token, exp_token) in enumerate(token_pairs):
         following = tokens[index + 1] if index + 1 < len(tokens) else None
-        following_single = token_pairs[index + 1][1] if index + 1 < len(token_pairs) else False
+        following_exp = token_pairs[index + 1][1] if index + 1 < len(token_pairs) else None
         if token in ("--body", "-b") and following is not None:
             texts.append(following)
         elif token.startswith("--body="):
@@ -326,9 +346,8 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
             body_val = token.split("=", 1)[1]
             if tokens[index - 1] in ("-F", "--field") and body_val.startswith("@") and body_val != "@-":
                 file_ref = body_val[1:]
-                resolved_ref = file_ref
-                if argv is None and variables and "$" in file_ref and not is_single:
-                    resolved_ref = _expand_known_vars(file_ref, variables)
+                exp_val = exp_token.split("=", 1)[1] if "=" in exp_token else body_val
+                resolved_ref = exp_val[1:] if exp_val.startswith("@") else file_ref
                 path = cwd / _safe_expanduser(resolved_ref)
                 try:
                     texts.append(path.read_text(encoding="utf-8"))
@@ -339,12 +358,10 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
                 texts.append(body_val)
         file = following if token in ("--body-file", "-F") and following and not following.startswith("body=") else (
             token.split("=", 1)[1] if token.startswith("--body-file=") else None)
-        file_single = following_single if token in ("--body-file", "-F") else is_single
+        resolved_file = following_exp if token in ("--body-file", "-F") else (
+            exp_token.split("=", 1)[1] if exp_token.startswith("--body-file=") else file)
         if file and file != "-":
-            resolved_file = file
-            if argv is None and variables and "$" in file and not file_single:
-                resolved_file = _expand_known_vars(file, variables)
-            path = cwd / _safe_expanduser(resolved_file)
+            path = cwd / _safe_expanduser(resolved_file or file)
             try:
                 texts.append(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):  # missing, or not UTF-8 (UnicodeDecodeError)
