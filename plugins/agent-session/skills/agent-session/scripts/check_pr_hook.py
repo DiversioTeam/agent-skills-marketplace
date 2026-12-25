@@ -85,10 +85,9 @@ DOUBLE_PIECE = re.compile(r'\\([\\"$`])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-
 REDIR_STANDALONE = re.compile(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?)$")
 REDIR_ATTACHED = re.compile(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?).+$")
 GH_WRAPPERS = frozenset({"env", "command", "exec", "time", "nice", "nohup", "sudo", "stdbuf", "timeout"})
-STATE_MUTATING_BUILTINS = frozenset({
-    "eval", "source", ".", "builtin", "command", "exec", "alias", "unalias", "shopt", "set", "trap",
-    "export", "declare", "typeset", "local", "readonly", "read", "mapfile", "readarray", "getopts", "let", "popd",
-})
+SAFE_PREFIX_COMMANDS = frozenset({"echo", "cat"})
+NON_EXEC_COMMANDS = frozenset({"echo", "printf", ":", "git"})
+SPECIAL_SHELL_VARS = frozenset({"IFS", "CDPATH"})
 CONTROL_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "function", "{", "}"})
 SAFE_BRACED_VAR = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 SAFE_ENV_VARS = ("HOME", "TMPDIR")
@@ -266,7 +265,7 @@ def _preprocess_shell(command: str) -> tuple[str, bool]:
 
 
 def _has_unquoted_meta(text: str) -> bool:
-    """Whether `text` contains unquoted `(`, `)`, `{`, `}` (outside `${VAR}`), `$'`, or active `$(` / backticks."""
+    """Whether `text` contains unquoted `(`, `)`, `{`, `}`, `$'`, or active `$(`, backticks, or non-simple `${...}`."""
     in_single = False
     in_double = False
     i = 0
@@ -288,6 +287,12 @@ def _has_unquoted_meta(text: str) -> bool:
                 continue
             if ch == "`" or (ch == "$" and i + 1 < n and text[i + 1] == "("):
                 return True
+            if ch == "$" and i + 1 < n and text[i + 1] == "{":
+                m = SAFE_BRACED_VAR.match(text, i)
+                if not m:
+                    return True
+                i = m.end()
+                continue
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
@@ -304,13 +309,38 @@ def _has_unquoted_meta(text: str) -> bool:
         if ch == "$":
             if i + 1 < n and text[i + 1] in ("(", "'"):
                 return True
-            m = SAFE_BRACED_VAR.match(text, i)
-            if m:
+            if i + 1 < n and text[i + 1] == "{":
+                m = SAFE_BRACED_VAR.match(text, i)
+                if not m:
+                    return True
                 i = m.end()
                 continue
         if ch in "(){}`":
             return True
         i += 1
+    return False
+
+
+def _has_unquoted_glob(raw: str) -> bool:
+    """Whether `raw` contains any glob metacharacter (`*`, `?`, `[`, `]`) in an unquoted fragment."""
+    return any(plain and any(c in "*?[]" for c in plain) for _, _, _, plain in PART.findall(raw))
+
+
+def _has_unquoted_redir(raw: str) -> bool:
+    """Whether `raw` contains `<` or `>` in an unquoted fragment (e.g. `cd>/dev/null`)."""
+    return any(plain and any(c in "<>" for c in plain) for _, _, _, plain in PART.findall(raw))
+
+
+def _has_unquoted_colon_tilde(raw: str) -> bool:
+    """Whether `raw` contains an unquoted `:~` (which triggers Bash tilde expansion in assignment values)."""
+    prev_colon = False
+    for single, double, escaped, plain in PART.findall(raw):
+        if plain:
+            if ":~" in plain or (prev_colon and plain.startswith("~")):
+                return True
+            prev_colon = plain.endswith(":")
+        else:
+            prev_colon = False
     return False
 
 
@@ -503,7 +533,7 @@ def _classify_gh_segment(rem_raw: list[str], rem_words: list[str]) -> str:
 
 
 def _segment_writes_gh_body(seg: str, command: str) -> bool:
-    """Whether `seg` is an actual body-writing `gh` invocation (not e.g. `git commit -m 'Explain gh pr create'`)."""
+    """Whether `seg` may execute a body-writing `gh` invocation (ignoring e.g. `git commit -m 'Explain gh pr create'`)."""
     if not _writes_description(seg, command):
         return False
     raw_words = [m.group() for m in WORD.finditer(seg)]
@@ -511,10 +541,23 @@ def _segment_writes_gh_body(seg: str, command: str) -> bool:
     if not words or len(words) != len(raw_words):
         return True  # fail closed if segment couldn't be tokenized cleanly
     rem_raw, rem_words, _ = _strip_redirections(raw_words, words)
+    if any(_has_unquoted_redir(rw) for rw in rem_raw):
+        return True  # e.g. `gh>/dev/null pr edit 8 ...`
     start = 0
     while start < len(rem_raw) and UNQUOTED_ASSIGN.match(rem_raw[start]):
         start += 1
-    return _classify_gh_segment(rem_raw[start:], rem_words[start:]) != "none"
+    cmd_words = rem_words[start:]
+    if not cmd_words:
+        return True
+    if Path(cmd_words[0]).name in NON_EXEC_COMMANDS:
+        # Ignore harmless `git commit -m 'Explain gh pr create'` or `echo "running gh pr create"` unless a standalone
+        # `gh pr|api` token pair appears in its arguments.
+        has_standalone_gh = any(
+            Path(cmd_words[i]).name == "gh" and cmd_words[i + 1] in ("pr", "api")
+            for i in range(len(cmd_words) - 1)
+        )
+        return has_standalone_gh
+    return True
 
 
 def _body_writing_subsegments(command: str) -> list[str]:
@@ -590,13 +633,16 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             continue
 
         rem_raw, rem_words, had_redir = _strip_redirections(raw_words, words)
+        if any(_has_unquoted_redir(rw) for rw in rem_raw):
+            # Attached unquoted redirections like `cd>/dev/null`, `export>/dev/null`, `gh>/dev/null` -> fail closed.
+            bail()
+            continue
         if not rem_words:
-            variables.clear()
-            prior_all_state_setup = False
+            bail()
             continue
         head = rem_words[0]
 
-        # Allowlist 1: pure `unset` (expand operands; fail closed if any operand is dynamic or non-identifier).
+        # Allowlist 1: pure `unset` (expand operands; fail closed on `IFS`/`CDPATH`, dynamic, or non-identifier).
         if head == "unset":
             if prev_op == "&&" and not prior_all_state_setup:
                 bail()
@@ -605,24 +651,29 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
                 _, exp_name = _expand_word_fragments(rw, variables if linear_ok else None)
                 if exp_name in ("-v", "--"):
                     continue
-                if exp_name == "IFS" or exp_name.startswith("-") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", exp_name):
+                if exp_name in SPECIAL_SHELL_VARS or exp_name.startswith("-") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", exp_name):
                     bail()
                     break
                 variables.pop(exp_name, None)
             prior_all_state_setup = False  # `unset` can fail (e.g. readonly `EUID`)
             continue
 
-        # Allowlist 2: pure `cd` / `pushd` (fail closed on flags, `~-`, unset HOME for `~`, or dynamic args).
+        # Allowlist 2: pure `cd` / `pushd` (fail closed on flags, globs, `..`, non-$HOME tilde, CDPATH, or dynamic args).
         if head in ("cd", "pushd"):
             if len(rem_words) != 2 or (prev_op == "&&" and not prior_all_state_setup):
                 bail()
                 continue
             raw_dir = rem_raw[1]
+            if _has_unquoted_glob(raw_dir):
+                bail()
+                continue
+            if raw_dir.startswith("~") and not (raw_dir == "~" or raw_dir.startswith("~/")):
+                bail()
+                continue
             _, exp_dir = _expand_word_fragments(raw_dir, variables if linear_ok else None)
             if (
                 exp_dir.startswith("-")
                 or (head == "pushd" and exp_dir.startswith("+"))
-                or raw_dir in ("~-", "~+")
                 or "$" in exp_dir
                 or "`" in exp_dir
             ):
@@ -634,6 +685,9 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             resolved_dir = _expand_tilde_if_unquoted(raw_dir, exp_dir, variables.get("HOME"))
             if ".." in Path(resolved_dir).parts:
                 # Logical Bash `cd ..` across symlinks can differ from physical `Path` traversal -> fail closed.
+                bail()
+                continue
+            if os.environ.get("CDPATH") and not Path(resolved_dir).is_absolute() and resolved_dir != "." and not resolved_dir.startswith("./"):
                 bail()
                 continue
             cur_dir = cur_dir / Path(resolved_dir)
@@ -657,10 +711,16 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
                 m = UNQUOTED_ASSIGN.match(rw)
                 assert m is not None
                 name, raw_val = m.group("name"), m.group("raw")
-                if name == "IFS":
-                    # Custom IFS changes Bash word-splitting rules -> fail closed.
+                if name in SPECIAL_SHELL_VARS:
+                    # Custom IFS or CDPATH changes Bash splitting/cd rules -> fail closed.
                     bail()
                     break
+                if (
+                    (raw_val.startswith("~") and not (raw_val == "~" or raw_val.startswith("~/")))
+                    or _has_unquoted_colon_tilde(raw_val)
+                ):
+                    variables.pop(name, None)
+                    continue
                 _, exp_val = _expand_word_fragments(raw_val, eval_snapshot)
                 if raw_val == "~" or raw_val.startswith("~/"):
                     if "HOME" not in eval_snapshot:
@@ -673,30 +733,23 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
                     variables[name] = exp_val
             continue
 
-        # Allowlist 4: body-writing `gh` invocation (direct or clean wrapper; wrappers with flags bail).
+        # Allowlist 4: direct `gh` invocation (or zero-flag `env gh` / `command gh`).
         gh_kind = _classify_gh_segment(rem_raw, rem_words)
         if gh_kind == "direct":
             if _writes_description(text, command):
                 targets.append((text, dict(variables) if linear_ok else {}, cur_dir))
             prior_all_state_setup = False
             continue
-        if gh_kind == "unsafe_gh":
-            bail()
+
+        # Allowlist 5: harmless `echo` / `cat` prefix commands (e.g. `echo '$S/...'; S=...` or `cat <<< "note"`).
+        # Every other command (builtins like `printf -v`, `enable`, `eval`, `source`, wrappers like `timeout 10 gh`,
+        # `/usr/bin/env gh`, `bash -c`, etc.) fails closed so variable expansion never diverges from Bash.
+        if head in SAFE_PREFIX_COMMANDS and not _segment_writes_gh_body(text, command):
+            variables.clear()
+            prior_all_state_setup = False
             continue
 
-        # State-mutating builtins (`eval`, `source`, `.`, `builtin`, `command cd`, `exec`, `export S+=/bad`,
-        # `declare`, `read`, etc.) or non-pure assignment prefixes (`F=plain 2>/dev/null`, `S=/good true`) -> fail closed.
-        if (
-            head in STATE_MUTATING_BUILTINS
-            or ANY_MUTATION.match(rem_raw[0])
-            or any("+=" in rw for rw in raw_slice)
-        ):
-            bail()
-            continue
-
-        # Any other harmless external command (e.g. `echo`, `git commit`, `cat <<<`) clears tracked variables.
-        variables.clear()
-        prior_all_state_setup = False
+        bail()
 
     return linear_ok, targets
 
