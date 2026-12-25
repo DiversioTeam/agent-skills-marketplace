@@ -2151,6 +2151,12 @@ class PrBodyAndHookTests(unittest.TestCase):
             # wrapper `--chdir`, `cd -P`, and post-expansion / quoted / `@~` / modified-HOME tilde bypasses MUST block.
             (prs / "plain.md --draft").write_text(f"See {self.LINK}\n", encoding="utf-8")
             (prs / "[z]*.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "[p].md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "plain.md:--draft").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            actual_dir = Path(directory) / "actual"
+            (actual_dir / "child").mkdir(parents=True)
+            (actual_dir / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "symchild").symlink_to(actual_dir / "child")
             (prs / "-P").mkdir()
             (prs / "-P" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
             from unittest import mock
@@ -2158,6 +2164,9 @@ class PrBodyAndHookTests(unittest.TestCase):
                 cwd_blocked = [
                     f'S="plain.md --draft"; gh pr create {repo} --title T --body-file $S',
                     f'S="[z]*.md"; gh pr create {repo} --title T --body-file $S',
+                    f'S="."; gh pr create {repo} --title T --body-file "$S"/[p].md',
+                    f'IFS=:; S="plain.md:--draft"; gh pr create {repo} --title T --body-file $S',
+                    f'cd symchild; cd ..; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
                     f'eval "cd /bad"; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
                     f'source ./script.sh; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
                     f'. ./script.sh; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',

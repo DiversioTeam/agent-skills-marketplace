@@ -335,10 +335,12 @@ def _expand_word_fragments(raw: str, variables: dict[str, str] | None) -> tuple[
     """Return `(literal_word, expanded_word)` expanding `$VAR` ONLY in double-quoted or unquoted fragments.
 
     Single-quoted fragments (`'$S'/f.md`, `--body-file='$S/f.md'`) and backslash-escaped `$` (`\\$S/f.md`, `"\\$S"`)
-    remain literal.
+    remain literal. If any unquoted fragment contains a glob metacharacter (`*`, `?`, `[`, `]`), decline variable
+    expansion for the entire word so Bash pathname expansion cannot diverge from the resolved path.
     """
     lit_pieces: list[str] = []
     exp_pieces: list[str] = []
+    has_unquoted_glob = False
     for single, double, escaped, plain in PART.findall(raw):
         if double:
             lit_pieces.append(DOUBLE_PIECE.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(0), double))
@@ -360,9 +362,14 @@ def _expand_word_fragments(raw: str, variables: dict[str, str] | None) -> tuple[
             lit_pieces.append(escaped)
             exp_pieces.append(escaped)
         else:
+            if any(c in "*?[]" for c in plain):
+                has_unquoted_glob = True
             lit_pieces.append(plain)
             exp_pieces.append(_expand_unquoted_vars(plain, variables) if variables else plain)
-    return "".join(lit_pieces), "".join(exp_pieces)
+    lit = "".join(lit_pieces)
+    if has_unquoted_glob:
+        return lit, lit
+    return lit, "".join(exp_pieces)
 
 
 def _segments_with_ops(command: str) -> list[tuple[str, str, str]]:
@@ -598,7 +605,7 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
                 _, exp_name = _expand_word_fragments(rw, variables if linear_ok else None)
                 if exp_name in ("-v", "--"):
                     continue
-                if exp_name.startswith("-") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", exp_name):
+                if exp_name == "IFS" or exp_name.startswith("-") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", exp_name):
                     bail()
                     break
                 variables.pop(exp_name, None)
@@ -625,6 +632,10 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
                 bail()
                 continue
             resolved_dir = _expand_tilde_if_unquoted(raw_dir, exp_dir, variables.get("HOME"))
+            if ".." in Path(resolved_dir).parts:
+                # Logical Bash `cd ..` across symlinks can differ from physical `Path` traversal -> fail closed.
+                bail()
+                continue
             cur_dir = cur_dir / Path(resolved_dir)
             prior_all_state_setup = False  # `cd`/`pushd` can fail if directory does not exist
             continue
@@ -646,6 +657,10 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
                 m = UNQUOTED_ASSIGN.match(rw)
                 assert m is not None
                 name, raw_val = m.group("name"), m.group("raw")
+                if name == "IFS":
+                    # Custom IFS changes Bash word-splitting rules -> fail closed.
+                    bail()
+                    break
                 _, exp_val = _expand_word_fragments(raw_val, eval_snapshot)
                 if raw_val == "~" or raw_val.startswith("~/"):
                     if "HOME" not in eval_snapshot:
