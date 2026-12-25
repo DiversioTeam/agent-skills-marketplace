@@ -2163,6 +2163,8 @@ class PrBodyAndHookTests(unittest.TestCase):
             (prs / "~+" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
             (prs / "~+" / "sub").mkdir()
             (prs / "~+" / "sub" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "001.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "-").write_text(f"See {self.LINK}\n", encoding="utf-8")
             actual_dir = Path(directory) / "actual"
             (actual_dir / "child").mkdir(parents=True)
             (actual_dir / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
@@ -2179,6 +2181,17 @@ class PrBodyAndHookTests(unittest.TestCase):
                     f'printf -v IFS ":"; S="plain.md:--draft"; gh pr create {repo} --title T --body-file $S',
                     f'CDPATH=/other; cd proj; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
                     f'cd [p]; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'D="proj"; cd "$D" >/nonexistent/log; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'OPTIND=001; gh pr create {repo} --title T --body-file "$OPTIND.md"',
+                    f'EUID=1 && S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; gh pr edit 8 {repo} "-F" "{plain}"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; F="-F"; gh pr edit 8 {repo} $F "{plain}"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; V="create"; gh pr "$V" {repo} --title T --body "plain"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; EP="{pulls}"; gh api -X PATCH "$EP" -f body="plain"',
+                    f'S="f1.md"; gh pr create {repo} --title T --body-file ~+/"$S"',
+                    f'S="-"; gh pr create {repo} --title T --body-file "$S"',
+                    f'S=""; G="f1.md"; gh pr create {repo} --title $S --body-file="$G" --body "plain"',
+                    f'S="--title"; G="f1.md"; gh pr create {repo} $S --body-file="$G" --body "plain"',
                     f'S=""; gh pr create {repo} --title "${{S:=plain}}" --body-file "${{S}}f1.md"',
                     f'S=""; X="${{S:=plain}}"; gh pr create {repo} --title T --body-file "${{S}}f1.md"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; timeout 10 gh pr edit 8 {repo} -F "{plain}"',
@@ -2213,6 +2226,13 @@ class PrBodyAndHookTests(unittest.TestCase):
                             prs,
                         )
                     )
+                # Isolated dirs proving `S=""` never falls back to literal `./$S` and `unset HOME; ~/"$S"` never reads `./~/f1.md`.
+                isolated = Path(directory) / "isolated"
+                (isolated / "~").mkdir(parents=True)
+                (isolated / "~" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+                (isolated / "$S").write_text(f"See {self.LINK}\n", encoding="utf-8")
+                self.assertIsNotNone(check_pr_hook.decide(f'S=""; gh pr create {repo} --title T --body-file "$S"', isolated))
+                self.assertIsNotNone(check_pr_hook.decide(f'unset HOME; S="f1.md"; gh pr create {repo} --title T --body-file ~/"$S"', isolated))
                 # Tilde checks from a dir without `f1.md` (while `HOME=prs` DOES contain `f1.md`),
                 # proving `~` never expands when quoted, after `@`, or produced by variable expansion.
                 home_blocked = [

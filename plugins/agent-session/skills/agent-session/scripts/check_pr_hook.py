@@ -87,9 +87,21 @@ REDIR_ATTACHED = re.compile(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?).+$")
 GH_WRAPPERS = frozenset({"env", "command", "exec", "time", "nice", "nohup", "sudo", "stdbuf", "timeout"})
 SAFE_PREFIX_COMMANDS = frozenset({"echo", "cat"})
 NON_EXEC_COMMANDS = frozenset({"echo", "printf", ":", "git"})
-SPECIAL_SHELL_VARS = frozenset({"IFS", "CDPATH"})
+SPECIAL_SHELL_VARS = frozenset({
+    "IFS", "CDPATH", "OPTIND", "OPTARG", "RANDOM", "SRANDOM", "LINENO", "SECONDS",
+    "EPOCHSECONDS", "EPOCHREALTIME", "SHLVL", "SUBSHELL", "HISTCMD", "EUID", "UID",
+    "PPID", "SHELLOPTS", "BASHOPTS", "PWD", "OLDPWD", "_", "PIPESTATUS", "FUNCNAME",
+    "DIRSTACK", "GROUPS", "GLOBIGNORE", "POSIXLY_CORRECT", "PATH", "HOME", "TMOUT",
+    "REPLY", "ENV", "HOSTTYPE", "OSTYPE", "MACHTYPE", "HOSTNAME",
+})
+NON_BODY_PR_VERBS = frozenset({"view", "list", "status", "checks", "diff", "comment"})
 CONTROL_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "function", "{", "}"})
 SAFE_BRACED_VAR = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+
+
+def _is_special_shell_var(name: str) -> bool:
+    """Whether `name` is a Bash shell-managed, integer, dynamic, or readonly variable."""
+    return name in SPECIAL_SHELL_VARS or name.startswith(("BASH_", "COMP_", "HIST"))
 SAFE_ENV_VARS = ("HOME", "TMPDIR")
 ANY_SPACE = re.compile(r"\s*")
 
@@ -103,18 +115,19 @@ def _safe_expanduser(raw: str) -> Path:
         return p
 
 
-def _expand_tilde_if_unquoted(raw: str, expanded: str, home: str | None) -> str:
-    """Expand leading `~` ONLY when `raw` starts with an unquoted `~` at word start (never after `@`, inside quotes, or from `$VAR`)."""
+def _expand_tilde_if_unquoted(raw: str, expanded: str, home: str | None) -> str | None:
+    """Expand leading `~` ONLY when `raw` starts with an unquoted `~` or `~/` at word start.
+
+    Returns `None` for unresolvable tilde forms (`~+`, `~-`, `~0`, `~user`, or `~`/`~/` when `home is None`)
+    so callers fail closed instead of treating them as literal relative paths.
+    """
     if not raw.startswith("~"):
         return expanded
     if raw == "~" or raw.startswith("~/"):
         if home is None:
-            return expanded
+            return None
         return home + expanded[1:]
-    prefix = raw.split("/", 1)[0]
-    if prefix in ("~-", "~+") or any(c in prefix for c in ("'", '"', "\\", "$")):
-        return expanded
-    return str(_safe_expanduser(expanded))
+    return None
 
 
 def _preprocess_shell(command: str) -> tuple[str, bool]:
@@ -532,23 +545,62 @@ def _classify_gh_segment(rem_raw: list[str], rem_words: list[str]) -> str:
     return "none"
 
 
+def _is_unambiguously_non_body_gh(rem_raw: list[str], rem_words: list[str]) -> bool:
+    """Whether a direct `gh` segment is unambiguously non-body-writing (no `$` tokens, no body flags/writes)."""
+    if any("$" in rw for rw in rem_raw):
+        return False
+    if len(rem_words) < 3 or Path(rem_words[0]).name != "gh":
+        return False
+    if rem_words[1] == "pr":
+        verb = rem_words[2]
+        if verb in NON_BODY_PR_VERBS:
+            return True
+        if verb == "edit":
+            return not any(
+                w in BODY_FLAGS or w.startswith(("-b", "-F", "--body", "--body-file"))
+                for w in rem_words[3:]
+            )
+    return False
+
+
+def _has_unsafe_unquoted_var_arg(rem_raw: list[str], variables: dict[str, str]) -> bool:
+    """Whether any token in a `gh` segment has an unquoted `$VAR` that elides to empty, shifts flags (`-...`), or fails to expand."""
+    for rw in rem_raw:
+        if any(plain and "$" in plain for _, _, _, plain in PART.findall(rw)):
+            _, exp = _expand_word_fragments(rw, variables)
+            if not exp or "$" in exp or exp.startswith("-"):
+                return True
+    return False
+
+
 def _segment_writes_gh_body(seg: str, command: str) -> bool:
     """Whether `seg` may execute a body-writing `gh` invocation (ignoring e.g. `git commit -m 'Explain gh pr create'`)."""
-    if not _writes_description(seg, command):
-        return False
     raw_words = [m.group() for m in WORD.finditer(seg)]
     words = _words(seg)
     if not words or len(words) != len(raw_words):
-        return True  # fail closed if segment couldn't be tokenized cleanly
+        return _writes_description(seg, command)  # fail closed if segment couldn't be tokenized cleanly
     rem_raw, rem_words, _ = _strip_redirections(raw_words, words)
     if any(_has_unquoted_redir(rw) for rw in rem_raw):
-        return True  # e.g. `gh>/dev/null pr edit 8 ...`
+        return _writes_description(seg, command)  # e.g. `gh>/dev/null pr edit 8 ...`
     start = 0
     while start < len(rem_raw) and UNQUOTED_ASSIGN.match(rem_raw[start]):
         start += 1
+    cmd_raw = rem_raw[start:]
     cmd_words = rem_words[start:]
     if not cmd_words:
-        return True
+        return _writes_description(seg, command)
+    if Path(cmd_words[0]).name == "gh" and len(cmd_words) >= 2 and cmd_words[1] in ("pr", "api"):
+        if _is_unambiguously_non_body_gh(cmd_raw, cmd_words):
+            return False
+        if _writes_description(seg, command):
+            return True
+        # Catch quoted/attached body flags (`"-F"`, `-Fplain.md`) or variable-held subcommands/endpoints.
+        return any(
+            w in BODY_FLAGS or w.startswith(("-b", "-F", "--body", "--body-file"))
+            for w in cmd_words[2:]
+        ) or any("$" in rw for rw in cmd_raw)
+    if not _writes_description(seg, command):
+        return False
     if Path(cmd_words[0]).name in NON_EXEC_COMMANDS:
         # Ignore harmless `git commit -m 'Explain gh pr create'` or `echo "running gh pr create"` unless a standalone
         # `gh pr|api` token pair appears in its arguments.
@@ -642,25 +694,25 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             continue
         head = rem_words[0]
 
-        # Allowlist 1: pure `unset` (expand operands; fail closed on `IFS`/`CDPATH`, dynamic, or non-identifier).
-        if head == "unset":
-            if prev_op == "&&" and not prior_all_state_setup:
+        # Allowlist 1: pure unquoted `unset` (no redirections; fail closed on special vars, dynamic, or non-identifier).
+        if rem_raw[0] == "unset":
+            if had_redir or (prev_op == "&&" and not prior_all_state_setup):
                 bail()
                 continue
             for rw in rem_raw[1:]:
                 _, exp_name = _expand_word_fragments(rw, variables if linear_ok else None)
                 if exp_name in ("-v", "--"):
                     continue
-                if exp_name in SPECIAL_SHELL_VARS or exp_name.startswith("-") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", exp_name):
+                if _is_special_shell_var(exp_name) or exp_name.startswith("-") or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", exp_name):
                     bail()
                     break
                 variables.pop(exp_name, None)
             prior_all_state_setup = False  # `unset` can fail (e.g. readonly `EUID`)
             continue
 
-        # Allowlist 2: pure `cd` / `pushd` (fail closed on flags, globs, `..`, non-$HOME tilde, CDPATH, or dynamic args).
-        if head in ("cd", "pushd"):
-            if len(rem_words) != 2 or (prev_op == "&&" and not prior_all_state_setup):
+        # Allowlist 2: pure unquoted `cd` / `pushd` (no redirections; fail closed on flags, globs, `..`, non-$HOME tilde, CDPATH, or dynamic args).
+        if rem_raw[0] in ("cd", "pushd"):
+            if had_redir or len(rem_words) != 2 or (prev_op == "&&" and not prior_all_state_setup):
                 bail()
                 continue
             raw_dir = rem_raw[1]
@@ -679,10 +731,10 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             ):
                 bail()
                 continue
-            if (raw_dir == "~" or raw_dir.startswith("~/")) and "HOME" not in variables:
+            resolved_dir = _expand_tilde_if_unquoted(raw_dir, exp_dir, variables.get("HOME"))
+            if resolved_dir is None:
                 bail()
                 continue
-            resolved_dir = _expand_tilde_if_unquoted(raw_dir, exp_dir, variables.get("HOME"))
             if ".." in Path(resolved_dir).parts:
                 # Logical Bash `cd ..` across symlinks can differ from physical `Path` traversal -> fail closed.
                 bail()
@@ -694,8 +746,8 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             prior_all_state_setup = False  # `cd`/`pushd` can fail if directory does not exist
             continue
 
-        # Allowlist 3: pure top-level assignment (`[export] NAME=VAL ...`) with UNQUOTED `NAME=` and no redirections.
-        is_export = head == "export"
+        # Allowlist 3: pure top-level assignment (`[export] NAME=VAL ...`) with UNQUOTED `export`/`NAME=` and no redirections.
+        is_export = rem_raw[0] == "export"
         raw_slice = rem_raw[1:] if is_export else rem_raw
         if not had_redir and raw_slice and all(UNQUOTED_ASSIGN.match(rw) for rw in raw_slice):
             if prev_op == "&&" and not prior_all_state_setup:
@@ -711,8 +763,8 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
                 m = UNQUOTED_ASSIGN.match(rw)
                 assert m is not None
                 name, raw_val = m.group("name"), m.group("raw")
-                if name in SPECIAL_SHELL_VARS:
-                    # Custom IFS or CDPATH changes Bash splitting/cd rules -> fail closed.
+                if _is_special_shell_var(name):
+                    # Shell-managed, integer, dynamic, or readonly variable (OPTIND, EUID, PWD, IFS, CDPATH, HOME, ...) -> fail closed.
                     bail()
                     break
                 if (
@@ -737,8 +789,18 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
         gh_kind = _classify_gh_segment(rem_raw, rem_words)
         if gh_kind == "direct":
             if _writes_description(text, command):
+                if _has_unsafe_unquoted_var_arg(rem_raw, variables):
+                    # Unquoted empty or flag-shaped `$VAR` could shift `gh` argument boundaries -> fail closed.
+                    bail()
+                    continue
                 targets.append((text, dict(variables) if linear_ok else {}, cur_dir))
-            prior_all_state_setup = False
+                prior_all_state_setup = False
+                continue
+            if _is_unambiguously_non_body_gh(rem_raw, rem_words):
+                prior_all_state_setup = False
+                continue
+            # Quoted/attached/variable body flag or variable subcommand/endpoint -> fail closed.
+            bail()
             continue
 
         # Allowlist 5: harmless `echo` / `cat` prefix commands (e.g. `echo '$S/...'; S=...` or `cat <<< "note"`).
@@ -788,31 +850,40 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
             if tokens[index - 1] in ("-F", "--field") and body_val.startswith("@") and body_val != "@-":
                 file_ref = body_val[1:]
                 exp_val = exp_token.split("=", 1)[1] if "=" in exp_token else body_val
-                resolved_ref = exp_val[1:] if exp_val.startswith("@") else file_ref
-                # Bash never tilde-expands after `@` or inside quotes, and `gh` opens the literal path.
-                path = cwd / Path(resolved_ref)
-                try:
-                    texts.append(path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    if unreadable is not None:
-                        unreadable.append((file_ref, path))
+                resolved_ref = exp_val[1:] if exp_val.startswith("@") else ""
+                if resolved_ref in ("", "-"):
+                    if unreadable is not None and file_ref != "-":
+                        unreadable.append((file_ref, cwd / Path(file_ref)))
+                else:
+                    # Bash never tilde-expands after `@` or inside quotes, and `gh` opens the literal path.
+                    path = cwd / Path(resolved_ref)
+                    try:
+                        texts.append(path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        if unreadable is not None:
+                            unreadable.append((file_ref, path))
             else:
                 texts.append(body_val)
-        file = following if token in ("--body-file", "-F") and following and not following.startswith("body=") else (
+        file = following if token in ("--body-file", "-F") and following is not None and not following.startswith("body=") else (
             token.split("=", 1)[1] if token.startswith("--body-file=") else None)
+        resolved_file: str | None
         if token in ("--body-file", "-F") and following_exp is not None:
             resolved_file = _expand_tilde_if_unquoted(following_raw, following_exp, home) if following_raw is not None else following_exp
         elif token.startswith("--body-file="):
             resolved_file = exp_token.split("=", 1)[1]
         else:
-            resolved_file = file
-        if file and file != "-":
-            path = cwd / Path(resolved_file or file)
-            try:
-                texts.append(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):  # missing, or not UTF-8 (UnicodeDecodeError)
+            resolved_file = None
+        if file is not None and file != "-":
+            if resolved_file in (None, "", "-"):
                 if unreadable is not None:
-                    unreadable.append((file, path))
+                    unreadable.append((file, cwd / Path(file)))
+            else:
+                path = cwd / Path(resolved_file)
+                try:
+                    texts.append(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):  # missing, or not UTF-8 (UnicodeDecodeError)
+                    if unreadable is not None:
+                        unreadable.append((file, path))
     return texts
 
 
@@ -826,7 +897,10 @@ def _directory(command: str, cwd: Path) -> Path:
         words = _words(raw_dir)
         if not words or len(words) != 1 or "$" in words[0] or "`" in words[0] or words[0] == "-":
             continue
-        directory = directory / Path(_expand_tilde_if_unquoted(raw_dir, words[0], home))
+        expanded = _expand_tilde_if_unquoted(raw_dir, words[0], home)
+        if expanded is None:
+            continue
+        directory = directory / Path(expanded)
     return directory
 
 
@@ -842,7 +916,10 @@ def _directories(command: str, cwd: Path) -> list[Path]:
         words = _words(raw_dir)
         if not words or len(words) != 1 or "$" in words[0] or "`" in words[0] or words[0] == "-":
             break
-        leading, position = leading / Path(_expand_tilde_if_unquoted(raw_dir, words[0], home)), match.end()
+        expanded = _expand_tilde_if_unquoted(raw_dir, words[0], home)
+        if expanded is None:
+            break
+        leading, position = leading / Path(expanded), match.end()
     found: list[Path] = []
     for directory in (_directory(command, cwd), leading, cwd):
         if directory not in found:
@@ -977,7 +1054,8 @@ def _rule(command: str, cwd: Path, argv: list[str] | None = None) -> str | None:
             for idx, candidate in enumerate(candidate_dirs):
                 missing: list[tuple[str, Path]] = []
                 # Only apply tracked `seg_vars` in the exact tracked `seg_dir`; fallback dirs preserve 0.5.1/0.5.2 literal behavior only.
-                if any(has_transcript(text) for text in _bodies(seg_text, candidate, None, missing, seg_vars if idx == 0 else None)):
+                bodies = _bodies(seg_text, candidate, None, missing, seg_vars if idx == 0 else None)
+                if bodies and all(has_transcript(text) for text in bodies):
                     matched = True
                     break
                 if not idx:
@@ -997,7 +1075,8 @@ def _rule(command: str, cwd: Path, argv: list[str] | None = None) -> str | None:
                 matched = False
                 for idx, candidate in enumerate(fallback_dirs):
                     missing = []
-                    if any(has_transcript(text) for text in _bodies(seg_text, candidate, None, missing, None)):
+                    bodies = _bodies(seg_text, candidate, None, missing, None)
+                    if bodies and all(has_transcript(text) for text in bodies):
                         matched = True
                         break
                     if not idx:
