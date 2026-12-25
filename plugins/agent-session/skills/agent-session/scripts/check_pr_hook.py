@@ -82,8 +82,10 @@ VAR_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)
 HEREDOC_START = re.compile(r"<<(-?)[ \t]*")
 HEREDOC_DELIM = re.compile(r"""(?:[^\s'"\\;&|<>()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+""")
 DOUBLE_PIECE = re.compile(r'\\([\\"$`])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
-REDIR_STANDALONE = re.compile(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?)$")
-REDIR_ATTACHED = re.compile(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?).+$")
+_REDIR_OP = r"(?:[0-9]*(?:>>|>&|<>|<<<|<<-|<<|<&|>|<)|&>>?)"
+REDIR_STANDALONE = re.compile(rf"^{_REDIR_OP}$")
+REDIR_ATTACHED = re.compile(rf"^{_REDIR_OP}.+$")
+REDIR_PREFIX = re.compile(rf"^{_REDIR_OP}")
 GH_WRAPPERS = frozenset({"env", "command", "exec", "time", "nice", "nohup", "sudo", "stdbuf", "timeout"})
 SAFE_PREFIX_COMMANDS = frozenset({"echo", "cat"})
 NON_EXEC_COMMANDS = frozenset({"echo", "printf", ":", "git"})
@@ -100,8 +102,10 @@ GH_VALUE_FLAGS = frozenset({
     "--template", "-T", "-m", "--milestone", "-a", "--assignee", "-l", "--label", "-r", "--reviewer",
     "-p", "--project", "--hostname", "--cache", "-X", "--method", "--preview", "--add-label",
     "--remove-label", "--add-assignee", "--remove-assignee", "--add-reviewer", "--remove-reviewer",
-    "--add-project", "--remove-project", "--remove-milestone", "--recover", "--input",
+    "--add-project", "--remove-project", "--recover", "--input",
 })
+PR_VALUE_SHORTS = frozenset("bFtRBHqmTlarp")
+API_VALUE_SHORTS = frozenset("fFtHqpX")
 CONTROL_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "function", "{", "}"})
 SAFE_BRACED_VAR = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
@@ -503,17 +507,17 @@ def _strip_redirections(raw_words: list[str], words: list[str]) -> tuple[list[st
         if m_stand:
             had_redir = True
             target_raw = raw_words[i + 1] if i + 1 < len(raw_words) else ""
-            if ">" in rw and not (rw.endswith(">&") and re.fullmatch(r"[0-9-]+", target_raw)):
+            if ">" in rw and not (rw.endswith(">&") and re.fullmatch(r"(?:[0-9]+-?|-)", target_raw)):
                 if target_raw != "/dev/null":
                     has_file_write_redir = True
             i += 2  # skip operator + target word
             continue
         if REDIR_ATTACHED.match(rw):
             had_redir = True
-            op_m = re.match(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?)", rw)
+            op_m = REDIR_PREFIX.match(rw)
             op = op_m.group(0) if op_m else ""
             target_raw = rw[len(op):]
-            if ">" in op and not (op.endswith(">&") and re.fullmatch(r"[0-9-]+", target_raw)):
+            if ">" in op and not (op.endswith(">&") and re.fullmatch(r"(?:[0-9]+-?|-)", target_raw)):
                 if target_raw != "/dev/null":
                     has_file_write_redir = True
             i += 1
@@ -594,13 +598,43 @@ def _has_unsafe_gh_var_arg(rem_raw: list[str], variables: dict[str, str]) -> boo
             if not exp or "$" in exp or exp.startswith("-"):
                 return True
         if exp != lit:
-            # Fail closed if a quoted or unquoted variable supplies a CLI flag (`--title`, `--body`), `body=` field, or `@file`.
-            if not rw.startswith("-") and exp.startswith("-"):
-                return True
+            # When expansion affects a `-...` token, only allow `--flag=<val>` where the literal flag name did not change
+            # (and for `--field=`/`--raw-field=`, the variable cannot introduce `body=`).
+            if exp.startswith("-"):
+                if "=" not in lit:
+                    return True
+                lit_flag, lit_val = lit.split("=", 1)
+                exp_flag, exp_val = exp.split("=", 1)
+                if lit_flag != exp_flag or not lit_flag.startswith("--"):
+                    return True
+                if lit_flag in ("--field", "--raw-field") and not lit_val.startswith("body=") and exp_val.startswith("body="):
+                    return True
             if not lit.startswith("body=") and exp.startswith("body="):
                 return True
             if not lit.startswith("@") and exp.startswith("@"):
                 return True
+    return False
+
+
+def _has_clustered_short_flag(rem_words: list[str]) -> bool:
+    """Whether a `gh` segment has a multi-char single-dash flag starting with a boolean short flag (pflag clustering)."""
+    gh_idx = next((i for i, w in enumerate(rem_words) if Path(w).name == "gh"), 0)
+    subcmd = rem_words[gh_idx + 1] if gh_idx + 1 < len(rem_words) else ""
+    is_api = subcmd == "api"
+    value_shorts = API_VALUE_SHORTS if is_api else PR_VALUE_SHORTS
+    value_flags = GH_VALUE_FLAGS | ({"-f", "-F", "--field", "--raw-field"} if is_api else {"-b", "-F", "--body", "--body-file"})
+    i = gh_idx + 2
+    while i < len(rem_words):
+        w = rem_words[i]
+        if w == "--":
+            break
+        if w in value_flags:
+            i += 2
+            continue
+        if w.startswith("-") and not w.startswith("--") and len(w) > 2:
+            if w[1] not in value_shorts:
+                return True
+        i += 1
     return False
 
 
@@ -828,8 +862,8 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
                 bail()
                 continue
             if _writes_description(text, command):
-                if _has_unsafe_gh_var_arg(rem_raw, variables):
-                    # Variable expanding to empty, flag (`--title`, `--body`), or `body=` field -> fail closed.
+                if _has_unsafe_gh_var_arg(rem_raw, variables) or _has_clustered_short_flag(rem_words):
+                    # Variable expanding to flag/`body=` or pflag clustered short flag (`-dbplain`, `-dt`, `-ifbody=plain`) -> fail closed.
                     bail()
                     continue
                 targets.append((text, dict(variables) if linear_ok else {}, cur_dir))
@@ -874,6 +908,10 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
             except ValueError:
                 return []
     tokens = [t for _, t, _ in token_triples]
+    is_api_cmd = any(
+        Path(tokens[i]).name == "gh" and tokens[i + 1] == "api"
+        for i in range(len(tokens) - 1)
+    )
     home = variables.get("HOME") if variables is not None else os.environ.get("HOME")
     texts: list[str] = []
 
@@ -929,12 +967,13 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
             texts.append(token[2:])
             index += 1
             continue
-        if token in ("-f", "-F", "--field", "--raw-field") and following is not None:
-            if following.startswith("body="):
-                handle_api_field(token, following, following_exp if following_exp is not None else following)
-            elif token == "-F":
-                resolved = _expand_tilde_if_unquoted(following_raw, following_exp, home) if (following_raw is not None and following_exp is not None) else following_exp
-                read_body_file(following, resolved)
+        if token in ("-F", "--field", "--raw-field") or (is_api_cmd and token == "-f"):
+            if following is not None:
+                if following.startswith("body="):
+                    handle_api_field(token, following, following_exp if following_exp is not None else following)
+                elif token == "-F":
+                    resolved = _expand_tilde_if_unquoted(following_raw, following_exp, home) if (following_raw is not None and following_exp is not None) else following_exp
+                    read_body_file(following, resolved)
             index += 2
             continue
         if token == "--body-file" and following is not None:
@@ -1149,7 +1188,7 @@ def _rule(command: str, cwd: Path, argv: list[str] | None = None) -> str | None:
     fallback_dirs = _directories(command, cwd)
     if argv is None:
         sub_targets = _body_writing_subsegments(command)
-        if len(sub_targets) > 1:
+        if sub_targets:
             for seg_text in sub_targets:
                 seg_unreadable: list[tuple[str, Path]] = []
                 matched = False
