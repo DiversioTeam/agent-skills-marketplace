@@ -82,6 +82,7 @@ VAR_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)
 HEREDOC_START = re.compile(r"<<(-?)[ \t]*")
 HEREDOC_DELIM = re.compile(r"""(?:[^\s'"\\;&|<>()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+""")
 DOUBLE_PIECE = re.compile(r'\\([\\"$`])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+DOUBLE_VAR_OR_SPECIAL = re.compile(r'\\([\\"$`])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])')
 _REDIR_OP = r"(?:[0-9]*(?:>>|>&|<>|<<<|<<-|<<|<&|>|<)|&>>?)"
 REDIR_STANDALONE = re.compile(rf"^{_REDIR_OP}$")
 REDIR_ATTACHED = re.compile(rf"^{_REDIR_OP}.+$")
@@ -309,7 +310,7 @@ def _has_unquoted_meta(text: str) -> bool:
                 in_double = False
                 i += 1
                 continue
-            if ch == "`" or (ch == "$" and i + 1 < n and text[i + 1] == "("):
+            if ch == "`" or (ch == "$" and i + 1 < n and text[i + 1] in ("(", "[")):
                 return True
             if ch == "$" and i + 1 < n and text[i + 1] == "{":
                 m = SAFE_BRACED_VAR.match(text, i)
@@ -331,7 +332,7 @@ def _has_unquoted_meta(text: str) -> bool:
             i += 1
             continue
         if ch == "$":
-            if i + 1 < n and text[i + 1] in ("(", "'"):
+            if i + 1 < n and text[i + 1] in ("(", "'", "["):
                 return True
             if i + 1 < n and text[i + 1] == "{":
                 m = SAFE_BRACED_VAR.match(text, i)
@@ -590,17 +591,21 @@ def _is_unambiguously_non_body_gh(rem_raw: list[str], rem_words: list[str]) -> b
     return False
 
 
-def _has_untracked_double_var(rw: str, variables: dict[str, str]) -> bool:
-    """Whether `rw` contains a double-quoted `$VAR`/`${VAR}` whose name is not in `variables`."""
+def _has_untracked_double_var(rw: str, variables: dict[str, str]) -> tuple[bool, bool]:
+    """Return `(has_untracked_var_or_special, has_double_at)` for double-quoted fragments in `rw`."""
+    has_untracked = False
+    has_at = False
     for _, double, _, _ in PART.findall(rw):
         if not double:
             continue
-        for m in DOUBLE_PIECE.finditer(double):
+        for m in DOUBLE_VAR_OR_SPECIAL.finditer(double):
             if m.group(1) is None:
                 name = m.group(2) or m.group(3)
+                if name == "@":
+                    has_at = True
                 if name and name not in variables:
-                    return True
-    return False
+                    has_untracked = True
+    return has_untracked, has_at
 
 
 def _has_unsafe_gh_var_arg(rem_raw: list[str], variables: dict[str, str]) -> bool:
@@ -630,9 +635,13 @@ def _has_unsafe_gh_var_arg(rem_raw: list[str], variables: dict[str, str]) -> boo
                 return True
             if not lit.startswith("@") and exp.startswith("@"):
                 return True
-        # Untracked double-quoted `$UNDEF` (where `exp == lit`) expands to `""` or env value in Bash; only allow it
-        # in an explicit non-`--input` value position (`--title "$TITLE"` or `--title="$TITLE"`).
-        if _has_untracked_double_var(rw, variables):
+        # Untracked double-quoted `$UNDEF` or special/positional params (`$!`, `$1`, `$@`) expand in Bash;
+        # `"$@"` can elide to 0 args even inside value positions, and other untracked/special params are only safe
+        # in an explicit non-`--input` value position (`--title "$TITLE"`, `--title "Cost: $5"`, `--title="$TITLE"`).
+        has_untracked, has_at = _has_untracked_double_var(rw, variables)
+        if has_at:
+            return True
+        if has_untracked:
             if not expect_safe_val:
                 allowed_eq = False
                 if not after_double_dash and "=" in lit and lit.startswith("--"):
@@ -1013,7 +1022,7 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
             if following is not None:
                 if is_api_cmd and following.startswith("body="):
                     handle_api_field(token, following, following_exp if following_exp is not None else following)
-                elif token == "-F":
+                elif not is_api_cmd and token == "-F":
                     resolved = _expand_tilde_if_unquoted(following_raw, following_exp, home) if (following_raw is not None and following_exp is not None) else following_exp
                     read_body_file(following, resolved)
             index += 2
@@ -1044,7 +1053,7 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
                 attached_exp = attached_exp[1:]
             if is_api_cmd and attached_lit.startswith("body="):
                 handle_api_field(flag_name, attached_lit, attached_exp)
-            elif flag_name == "-F":
+            elif not is_api_cmd and flag_name == "-F":
                 read_body_file(attached_lit, attached_exp)
             index += 1
             continue
