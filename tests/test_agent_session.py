@@ -2240,6 +2240,10 @@ class PrBodyAndHookTests(unittest.TestCase):
                     f'S=proj\u00a0; gh pr create {repo} --title T --body-file "$S/f1.md"',
                     f'S="{root}"\necho foo\u00a0#; S="/bad"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
                     f'gh pr edit 7 {repo} --add-label gh api -F "body=@f1.md"',
+                    f'S=f1\\\r\n\ngh pr create {repo} --title T --body-file "$S.md"',
+                    f'S="f1\\\r\n"; gh pr create {repo} --title T --body-file "$S.md"',
+                    f'gh pr create {repo} --title T --body-file body\\\r\n.md',
+                    f'gh pr edit 7 {repo} -F "{linked}"\ncat <<EOF\r\nhello\r\nEOF\r\ngh pr edit 8 {repo} -F "{plain}"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; gh pr edit 8 {repo} "-F" "{plain}"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; F="-F"; gh pr edit 8 {repo} $F "{plain}"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; V="create"; gh pr "$V" {repo} --title T --body "plain"',
@@ -2324,6 +2328,7 @@ class PrBodyAndHookTests(unittest.TestCase):
                 f'gh api -X PATCH {pulls} -F draft=true -F body=@"{linked}"',
                 f'gh api -X PATCH {pulls} -Fdraft=true -F body=@"{linked}"',
                 f'gh api -X POST repos/DiversioTeam/demo/pulls -F title="T" -F head=feat -F base=main -F body=@"{linked}"',
+                f'cat <<EOF\r\nhello\r\nEOF\r\ngh pr create {repo} --title T --body-file "{linked}"',
             ]
             for cmd in extra_allowed:
                 self.assertIsNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)

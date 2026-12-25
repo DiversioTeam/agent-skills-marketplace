@@ -148,7 +148,7 @@ def _preprocess_shell(command: str) -> tuple[str, bool]:
     - Handles single quotes, double quotes, and ANSI-C `$'...'` quotes (including `\\'` escapes inside `$'...'`).
     - Drops heredoc body lines (detecting `<<` / `<<-` only outside quotes, ignoring `<<<`, and matching raw delimiter lines).
     - Strips unquoted `# ...` comments using an exact `at_word_start` state (preserving `\\;#`, `foo\\\\\\n#`, and quoted `#`).
-    - Collapses POSIX `\\\\\\r?\\n` line continuations outside single/`$'...'` quotes, `#` comments, and heredoc bodies.
+    - Collapses POSIX `\\\\\\n` line continuations outside single/`$'...'` quotes, `#` comments, and heredoc bodies.
     """
     out: list[str] = []
     pending_heredocs: list[tuple[str, bool]] = []
@@ -190,9 +190,6 @@ def _preprocess_shell(command: str) -> tuple[str, bool]:
                 if nxt == "\n":
                     i += 2
                     continue
-                if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
-                    i += 3
-                    continue
                 out.append(ch)
                 out.append(nxt)
                 i += 2
@@ -203,15 +200,12 @@ def _preprocess_shell(command: str) -> tuple[str, bool]:
             i += 1
             continue
 
-        # Outside quotes: handle backslash escapes and line continuations.
+        # Outside quotes: handle backslash escapes and POSIX `\\\n` line continuations.
         if ch == "\\" and i + 1 < n:
             nxt = command[i + 1]
             if nxt == "\n":
                 # Line continuation preserves `at_word_start` verbatim.
                 i += 2
-                continue
-            if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
-                i += 3
                 continue
             out.append(ch)
             out.append(nxt)
@@ -281,7 +275,7 @@ def _preprocess_shell(command: str) -> tuple[str, bool]:
                 line = command[i:line_end]
                 i = line_end
                 delim, strip_tabs = pending_heredocs[0]
-                stripped_nl = line.rstrip("\r\n")
+                stripped_nl = line[:-1] if line.endswith("\n") else line
                 cand = stripped_nl.lstrip("\t") if strip_tabs else stripped_nl
                 if cand == delim:
                     pending_heredocs.pop(0)
