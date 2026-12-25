@@ -44,15 +44,16 @@ REPLY_HINT = (
 )
 # Without `$`, backticks or operators, a word is only unquoted text, '...', "..." and backslash escapes. A regex
 # scan keeps this linear: shlex takes seconds on a long reply body, and the hook runs before every Bash call.
-WORD = re.compile(r"""(?:[^\s'"\\]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+""", re.DOTALL)
-PART = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|([^\s'"\\]+)""", re.DOTALL)
+_SHELL_WS = " \t\n"
+WORD = re.compile(r"""(?:[^ \t\n'"\\]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+""", re.DOTALL)
+PART = re.compile(r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|([^ \t\n'"\\]+)""", re.DOTALL)
 SPACE = re.compile(r"[ \t]*")
 GH_API_START = re.compile(r"[ \t]*gh[ \t]+api[ \t]")
 # A literal `cd DIR` or `pushd DIR`, which moves where a relative --body-file is read from.
-CD = re.compile(r"""(?:^|[;&|(\n])[ \t]*(?:cd|pushd)[ \t]+(?P<dir>(?:[^\s'"\\;&|()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+)"""
+CD = re.compile(r"""(?:^|[;&|(\n])[ \t]*(?:cd|pushd)[ \t]+(?P<dir>(?:[^ \t\n'"\\;&|()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+)"""
                 r"""[ \t]*(?=$|[;&|)\n])""")
 # The `cd DIR &&` or `cd DIR;` steps a command starts with, one after another.
-LEADING_CD = re.compile(r"""[ \t]*cd[ \t]+(?P<dir>(?:[^\s'"\\;&|()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+)[ \t]*(?:&&|;)""")
+LEADING_CD = re.compile(r"""[ \t]*cd[ \t]+(?P<dir>(?:[^ \t\n'"\\;&|()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+)[ \t]*(?:&&|;)""")
 # A declaration that `printf` or `echo` writes to the body file earlier in the same command follows a quote or a `\n`.
 WRITTEN_DECLARATION = re.compile(r"""(?:^|['"]|\\n)[ \t]*(?:[-*][ \t]*)?No agent session:[ \t]*[^\s'"\\][^\n'"]{2,}""",
                                  re.MULTILINE | re.IGNORECASE)
@@ -61,7 +62,7 @@ WRITTEN_DECLARATION = re.compile(r"""(?:^|['"]|\\n)[ \t]*(?:[-*][ \t]*)?No agent
 SEGMENT_TOKEN = re.compile(r"""'[^']*'?|"(?:[^"\\]|\\.)*"?|\\.|\$\(|`[^`]*`?|[^'"\\$`;&|\n()]+|(?<=[<>])&[0-9-]*|&>>?|.""",
                            re.DOTALL)
 # A redirection of a call's own output, which does not change what the call sends.
-OUTPUT_REDIRECT = re.compile(r"""[ \t]+(?:[0-9]*>>?|&>>?)[ \t]*(?:&[0-9-]+|[^\s;&|<>'"`$()]+)""")
+OUTPUT_REDIRECT = re.compile(r"""[ \t]+(?:[0-9]*>>?|&>>?)[ \t]*(?:&[0-9-]+|[^ \t\n;&|<>'"`$()]+)""")
 UNREADABLE = (
     "The PR body file `{name}` could not be read at {path}. A relative path resolves from the last `cd` before the gh "
     "command, else from the session directory {cwd}. Pass an absolute path, or write the file before this command. "
@@ -80,7 +81,7 @@ UNQUOTED_ASSIGN = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<raw>.*)$", 
 ANY_MUTATION = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\+?=)")
 VAR_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 HEREDOC_START = re.compile(r"<<(-?)[ \t]*")
-HEREDOC_DELIM = re.compile(r"""(?:[^\s'"\\;&|<>()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+""")
+HEREDOC_DELIM = re.compile(r"""(?:[^ \t\n'"\\;&|<>()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+""")
 DOUBLE_PIECE = re.compile(r'\\([\\"$`])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
 DOUBLE_VAR_OR_SPECIAL = re.compile(r'\\([\\"$`])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])')
 _REDIR_OP = r"(?:[0-9]*(?:>>|>&|<>|<<<|<<-|<<|<&|>|<)|&>>?)"
@@ -115,7 +116,7 @@ def _is_special_shell_var(name: str) -> bool:
     """Whether `name` is a Bash shell-managed, integer, dynamic, or readonly variable."""
     return name in SPECIAL_SHELL_VARS or name.startswith(("BASH", "COMP_", "HIST", "LC_"))
 SAFE_ENV_VARS = ("HOME", "TMPDIR")
-ANY_SPACE = re.compile(r"\s*")
+ANY_SPACE = re.compile(r"[ \t\n]*")
 
 
 def _safe_expanduser(raw: str) -> Path:
@@ -269,7 +270,7 @@ def _preprocess_shell(command: str) -> tuple[str, bool]:
                     continue
 
         out.append(ch)
-        at_word_start = ch.isspace() or ch in ";|&()"
+        at_word_start = ch in " \t\n;|&()"
         i += 1
 
         # At newline outside quotes, consume any queued heredoc bodies matching raw delimiter lines (POSIX/Bash).
@@ -454,7 +455,7 @@ def _segments_with_ops(command: str) -> list[tuple[str, str, str]]:
                     idx += 1
                     end_pos = tokens[idx].end()
             seg = command[start:match.start()]
-            if seg.strip():
+            if seg.strip(_SHELL_WS):
                 raw_items.append((prev_op, seg))
                 prev_op = op
             elif op != "\n" or not prev_op:
@@ -463,7 +464,7 @@ def _segments_with_ops(command: str) -> list[tuple[str, str, str]]:
             start = end_pos
         idx += 1
     tail = command[start:]
-    if tail.strip():
+    if tail.strip(_SHELL_WS):
         raw_items.append((prev_op, tail))
     result: list[tuple[str, str, str]] = []
     for pos, (p_op, seg) in enumerate(raw_items):
@@ -473,10 +474,10 @@ def _segments_with_ops(command: str) -> list[tuple[str, str, str]]:
 
 
 def _tokens_with_expansion(text: str, variables: dict[str, str] | None = None) -> list[tuple[str | None, str, str]] | None:
-    """Parse preprocessed shell text into `(raw_word, literal_word, expanded_word)` triples using `\\s*` spacing."""
+    """Parse preprocessed shell text into `(raw_word, literal_word, expanded_word)` triples using shell blank spacing."""
     out: list[tuple[str | None, str, str]] = []
     for _, seg, _ in _segments_with_ops(text):
-        clean = seg.strip()
+        clean = seg.strip(_SHELL_WS)
         if not clean:
             continue
         index = ANY_SPACE.match(clean).end()
@@ -531,17 +532,17 @@ def _strip_redirections(raw_words: list[str], words: list[str]) -> tuple[list[st
 
 def _unwrap_group(text: str) -> str | None:
     """If `text` is a `(...)` or `{...}` group (possibly with leading/trailing redirections), return its inner text."""
-    s = text.strip()
+    s = text.strip(_SHELL_WS)
     # Strip trailing unquoted redirections (e.g. `( ... ) >/dev/null 2>&1`).
     while True:
-        trimmed = OUTPUT_REDIRECT.sub("", s).strip()
+        trimmed = OUTPUT_REDIRECT.sub("", s).strip(_SHELL_WS)
         if trimmed == s:
             break
         s = trimmed
     # Strip leading redirections (e.g. `>/dev/null ( ... )`).
-    s = re.sub(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?)[ \t]*(?:&[0-9-]+|[^\s;&|<>'\"`$()]+)[ \t]*", "", s)
+    s = re.sub(rf"^{_REDIR_OP}[ \t]*(?:&[0-9-]+|[^ \t\n;&|<>'\"`$()]+)[ \t]*", "", s)
     if len(s) >= 2 and ((s[0] == "(" and s[-1] == ")") or (s[0] == "{" and s[-1] == "}")):
-        return s[1:-1].strip()
+        return s[1:-1].strip(_SHELL_WS)
     return None
 
 
@@ -731,7 +732,7 @@ def _body_writing_subsegments(command: str) -> list[str]:
 
     def walk(chunk: str) -> None:
         for seg in _segments(chunk):
-            stripped = seg.strip()
+            stripped = seg.strip(_SHELL_WS)
             if not stripped:
                 continue
             inner = _unwrap_group(stripped)
@@ -772,7 +773,7 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
         variables.clear()
 
     for prev_op, raw_seg, next_op in segs:
-        text = raw_seg.strip()
+        text = raw_seg.strip(_SHELL_WS)
         if not text:
             continue
 
@@ -956,10 +957,8 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
             except ValueError:
                 return []
     tokens = [t for _, t, _ in token_triples]
-    is_api_cmd = any(
-        Path(tokens[i]).name == "gh" and tokens[i + 1] == "api"
-        for i in range(len(tokens) - 1)
-    )
+    gh_idx = next((i for i, t in enumerate(tokens) if Path(t).name == "gh"), None)
+    is_api_cmd = gh_idx is not None and gh_idx + 1 < len(tokens) and tokens[gh_idx + 1] == "api"
     home = variables.get("HOME") if variables is not None else os.environ.get("HOME")
     texts: list[str] = []
 
@@ -1160,14 +1159,14 @@ def _segments(command: str) -> list[str]:
         elif token in (";", "&", "|", "\n") and not depth:
             pieces.append(command[start:match.start()])
             start = match.end()
-    return [piece for piece in pieces + [command[start:]] if piece.strip()]
+    return [piece for piece in pieces + [command[start:]] if piece.strip(_SHELL_WS)]
 
 
 def _writes_description(segment: str, command: str) -> bool:
     """Whether one command of a chain gets the rule: a `gh pr create`, a `gh pr edit` with a body flag, or a `gh api`
     write to a pull request that sends a body. Review replies, review comments, reviewer requests, `gh pr comment`
     and reads do not."""
-    text = segment.strip()
+    text = segment.strip(_SHELL_WS)
     if _review_call(OUTPUT_REDIRECT.sub("", text)):
         return False
     match = PR_COMMAND.search(text)

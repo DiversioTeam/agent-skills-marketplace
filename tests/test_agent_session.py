@@ -2168,6 +2168,8 @@ class PrBodyAndHookTests(unittest.TestCase):
             (prs / "1-2").write_text(f"See {self.LINK}\n", encoding="utf-8")
             (prs / "=plain.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
             (prs / "f1$!.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "body").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "body.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
             actual_dir = Path(directory) / "actual"
             (actual_dir / "child").mkdir(parents=True)
             (actual_dir / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
@@ -2233,6 +2235,11 @@ class PrBodyAndHookTests(unittest.TestCase):
                     f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" --input"$!" "{plain}"',
                     f'G="f1.md"; gh pr create {repo} --title "$@" --body-file="$G" --fill',
                     f'S="f1"; gh pr create {repo} --title T --body-file "$S$!.md"',
+                    f'gh pr create {repo} --title T --body-file body\u00a0.md',
+                    f'gh pr create {repo} --title T --body-file f1.md\u00a0',
+                    f'S=proj\u00a0; gh pr create {repo} --title T --body-file "$S/f1.md"',
+                    f'S="{root}"\necho foo\u00a0#; S="/bad"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                    f'gh pr edit 7 {repo} --add-label gh api -F "body=@f1.md"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; gh pr edit 8 {repo} "-F" "{plain}"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; F="-F"; gh pr edit 8 {repo} $F "{plain}"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; V="create"; gh pr "$V" {repo} --title T --body "plain"',
