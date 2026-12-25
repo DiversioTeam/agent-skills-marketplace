@@ -2166,6 +2166,7 @@ class PrBodyAndHookTests(unittest.TestCase):
             (prs / "001.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
             (prs / "-").write_text(f"See {self.LINK}\n", encoding="utf-8")
             (prs / "1-2").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "=plain.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
             actual_dir = Path(directory) / "actual"
             (actual_dir / "child").mkdir(parents=True)
             (actual_dir / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
@@ -2210,6 +2211,19 @@ class PrBodyAndHookTests(unittest.TestCase):
                     f'G="f1.md"; gh pr create {repo} --title T --body-file "$G" -fbplain',
                     f'G="f1.md"; gh pr create {repo} -dt --body-file="$G" --fill',
                     f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -ifbody=plain',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" --body-file - < "{plain}"',
+                    f'G="f1.md"; S="-"; gh pr edit 7 {repo} --body-file "$G" --body-file "$S" < "{plain}"',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" --body-file ~+/plain.md',
+                    f'G="f1.md"; gh pr create {repo} --title"$UNDEF" --body-file="$G" --fill',
+                    f'G="f1.md"; gh pr create {repo} "${{UNDEF}}--title" --body-file="$G" --fill',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" --body"$UNDEF" "plain"',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -f "${{UNDEF}}body=plain"',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" --input"$UNDEF" "{plain}"',
+                    f'gh pr create {repo} --title T -F=plain.md',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -f=body=plain',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -F=body=@"{plain}"',
+                    f'gh pr create {repo} --title T -F "body=@f1.md"',
+                    f'gh pr create {repo} --title T -Fbody=@f1.md',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; gh pr edit 8 {repo} "-F" "{plain}"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; F="-F"; gh pr edit 8 {repo} $F "{plain}"',
                     f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; V="create"; gh pr "$V" {repo} --title T --body "plain"',
@@ -2289,6 +2303,7 @@ class PrBodyAndHookTests(unittest.TestCase):
                 f'git checkout -- README.md && gh pr create {repo} --title T --body-file "{linked}"',
                 f'gh pr edit 7 {repo} --remove-milestone --body-file "{linked}"',
                 f'gh pr create {repo} --title T -f --body-file "{linked}"',
+                f'G="{linked}"; gh pr create {repo} --title "$UNDEF_TITLE" --body-file "$G"',
             ]
             for cmd in extra_allowed:
                 self.assertIsNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)

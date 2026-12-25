@@ -590,10 +590,27 @@ def _is_unambiguously_non_body_gh(rem_raw: list[str], rem_words: list[str]) -> b
     return False
 
 
+def _has_untracked_double_var(rw: str, variables: dict[str, str]) -> bool:
+    """Whether `rw` contains a double-quoted `$VAR`/`${VAR}` whose name is not in `variables`."""
+    for _, double, _, _ in PART.findall(rw):
+        if not double:
+            continue
+        for m in DOUBLE_PIECE.finditer(double):
+            if m.group(1) is None:
+                name = m.group(2) or m.group(3)
+                if name and name not in variables:
+                    return True
+    return False
+
+
 def _has_unsafe_gh_var_arg(rem_raw: list[str], variables: dict[str, str]) -> bool:
-    """Whether any token in a `gh` segment uses a variable in a way that could shift flags, elide args, or hide `body=`."""
+    """Whether any token in a `gh` segment uses a tracked or untracked variable in a way that could shift flags, elide args, or hide `body=`."""
+    safe_val_flags = GH_VALUE_FLAGS - {"--input"}
+    expect_safe_val = False
+    after_double_dash = False
     for rw in rem_raw:
         lit, exp = _expand_word_fragments(rw, variables)
+        # Always reject unquoted `$VAR` that elides, starts with `-`, or stays unexpanded (even in value positions).
         if any(plain and "$" in plain for _, _, _, plain in PART.findall(rw)):
             if not exp or "$" in exp or exp.startswith("-"):
                 return True
@@ -613,6 +630,28 @@ def _has_unsafe_gh_var_arg(rem_raw: list[str], variables: dict[str, str]) -> boo
                 return True
             if not lit.startswith("@") and exp.startswith("@"):
                 return True
+        # Untracked double-quoted `$UNDEF` (where `exp == lit`) expands to `""` or env value in Bash; only allow it
+        # in an explicit non-`--input` value position (`--title "$TITLE"` or `--title="$TITLE"`).
+        if _has_untracked_double_var(rw, variables):
+            if not expect_safe_val:
+                allowed_eq = False
+                if not after_double_dash and "=" in lit and lit.startswith("--"):
+                    lit_flag, lit_val = lit.split("=", 1)
+                    raw_flag = rw.split("=", 1)[0]
+                    if "$" not in raw_flag and lit_flag != "--input":
+                        if lit_flag in ("--field", "--raw-field"):
+                            val_key = lit_val.split("=", 1)[0] if "=" in lit_val else lit_val
+                            allowed_eq = "=" in lit_val and "$" not in val_key and val_key != "body"
+                        else:
+                            allowed_eq = lit_flag not in ("--body", "--body-file")
+                if not allowed_eq:
+                    return True
+        if expect_safe_val:
+            expect_safe_val = False
+        elif not after_double_dash and lit == "--" and "$" not in rw:
+            after_double_dash = True
+        elif not after_double_dash and "$" not in rw and lit in safe_val_flags:
+            expect_safe_val = True
     return False
 
 
@@ -917,6 +956,8 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
 
     def read_body_file(file_label: str, resolved_path: str | None) -> None:
         if file_label == "-":
+            # Stdin (`--body-file -`) cannot be verified statically; record an empty body so mixed flags still fail.
+            texts.append("")
             return
         if resolved_path in (None, "", "-"):
             if unreadable is not None:
@@ -964,12 +1005,13 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
             index += 1
             continue
         if token.startswith("-b") and len(token) > 2:
-            texts.append(token[2:])
+            val = token[2:]
+            texts.append(val[1:] if val.startswith("=") else val)
             index += 1
             continue
         if token in ("-F", "--field", "--raw-field") or (is_api_cmd and token == "-f"):
             if following is not None:
-                if following.startswith("body="):
+                if is_api_cmd and following.startswith("body="):
                     handle_api_field(token, following, following_exp if following_exp is not None else following)
                 elif token == "-F":
                     resolved = _expand_tilde_if_unquoted(following_raw, following_exp, home) if (following_raw is not None and following_exp is not None) else following_exp
@@ -985,18 +1027,22 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
             read_body_file(token.split("=", 1)[1], exp_token.split("=", 1)[1])
             index += 1
             continue
-        # Attached field/body-file flags: `-Fplain.md`, `-Fbody=@plain.md`, `-fbody=plain`, `--field=body=plain`, `--raw-field=body=plain`.
-        if token.startswith(("--field=", "--raw-field=")):
+        # Attached field/body-file flags: `-Fplain.md`, `-F=plain.md`, `-Fbody=@plain.md`, `-f=body=plain`, `--field=body=plain`.
+        if is_api_cmd and token.startswith(("--field=", "--raw-field=")):
             flag_name, field_lit = token.split("=", 1)
             field_exp = exp_token.split("=", 1)[1] if "=" in exp_token else field_lit
             handle_api_field(flag_name, field_lit, field_exp)
             index += 1
             continue
-        if token.startswith(("-F", "-f")) and len(token) > 2:
+        if (token.startswith("-F") or (is_api_cmd and token.startswith("-f"))) and len(token) > 2:
             flag_name = token[:2]
             attached_lit = token[2:]
             attached_exp = exp_token[2:] if exp_token.startswith(flag_name) else attached_lit
-            if attached_lit.startswith("body="):
+            if attached_lit.startswith("="):
+                attached_lit = attached_lit[1:]
+            if attached_exp.startswith("="):
+                attached_exp = attached_exp[1:]
+            if is_api_cmd and attached_lit.startswith("body="):
                 handle_api_field(flag_name, attached_lit, attached_exp)
             elif flag_name == "-F":
                 read_body_file(attached_lit, attached_exp)
@@ -1174,7 +1220,7 @@ def _rule(command: str, cwd: Path, argv: list[str] | None = None) -> str | None:
                 missing: list[tuple[str, Path]] = []
                 # Only apply tracked `seg_vars` in the exact tracked `seg_dir`; fallback dirs preserve 0.5.1/0.5.2 literal behavior only.
                 bodies = _bodies(seg_text, candidate, None, missing, seg_vars if idx == 0 else None)
-                if bodies and all(has_transcript(text) for text in bodies):
+                if not missing and bodies and all(has_transcript(text) for text in bodies):
                     matched = True
                     break
                 if not idx:
@@ -1195,7 +1241,7 @@ def _rule(command: str, cwd: Path, argv: list[str] | None = None) -> str | None:
                 for idx, candidate in enumerate(fallback_dirs):
                     missing = []
                     bodies = _bodies(seg_text, candidate, None, missing, None)
-                    if bodies and all(has_transcript(text) for text in bodies):
+                    if not missing and bodies and all(has_transcript(text) for text in bodies):
                         matched = True
                         break
                     if not idx:
