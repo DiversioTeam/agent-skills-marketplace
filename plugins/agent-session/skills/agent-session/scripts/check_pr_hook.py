@@ -75,12 +75,19 @@ MESSAGE = (
 )
 
 
-# A literal shell variable assignment word (`VAR=value`, where `VAR` is a valid identifier).
-ASSIGN_WORD = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<raw>.*)$")
+# Unquoted assignment prefix (`NAME=...` where NAME has no quotes) and shell control-flow keywords.
+UNQUOTED_ASSIGN = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)=(?P<raw>.*)$", re.DOTALL)
 ANY_MUTATION = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?:\+?=)")
 VAR_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
-HEREDOC_START = re.compile(r"(?<!<)<<(?!<)-?\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s;&|<>'\"]+))")
+HEREDOC_START = re.compile(r"<<(-?)[ \t]*")
+HEREDOC_DELIM = re.compile(r"""(?:[^\s'"\\;&|<>()]|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+""")
+DOUBLE_PIECE = re.compile(r'\\([\\"$`])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+REDIR_STANDALONE = re.compile(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?)$")
+REDIR_ATTACHED = re.compile(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?).+$")
+GH_WRAPPERS = frozenset({"env", "command", "exec", "time", "nice", "nohup", "sudo", "stdbuf"})
+CONTROL_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "function", "{", "}"})
 SAFE_ENV_VARS = ("HOME", "TMPDIR")
+ANY_SPACE = re.compile(r"\s*")
 
 
 def _safe_expanduser(raw: str) -> Path:
@@ -92,53 +99,136 @@ def _safe_expanduser(raw: str) -> Path:
         return p
 
 
-def _strip_comment(text: str) -> str:
-    """Remove an unquoted shell `# ...` comment from a single segment."""
+def _preprocess_shell(command: str) -> tuple[str, bool]:
+    """Single quote-aware pass over `command` returning `(preprocessed, has_heredoc)` that:
+    - Drops heredoc body lines (detecting `<<` / `<<-` only outside quotes and ignoring `<<<`).
+    - Strips unquoted `# ...` comments using an exact `at_word_start` state (preserving `\\;#`, `foo\\\\\\n#`, and quoted `#`).
+    - Collapses POSIX `\\\\\\r?\\n` line continuations outside single quotes, `#` comments, and heredoc bodies.
+    """
+    out: list[str] = []
+    pending_heredocs: list[tuple[str, bool, bool]] = []
+    has_heredoc = False
     in_single = False
     in_double = False
-    escaped = False
-    for idx, ch in enumerate(text):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and not in_single:
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            if idx == 0 or text[idx - 1].isspace() or text[idx - 1] in ";|&(":
-                return text[:idx]
-    return text
+    at_word_start = True
+    i = 0
+    n = len(command)
 
-
-def _strip_heredocs(text: str) -> str:
-    """Remove heredoc body lines so assignments inside heredocs are never mistaken for shell assignments.
-
-    Handles multiple heredocs per line, escaped delimiters (`<<\\EOF`), and ignores here-strings (`<<<`).
-    """
-    lines = text.splitlines(keepends=True)
-    kept: list[str] = []
-    pending: list[tuple[str, bool]] = []
-    for line in lines:
-        if pending:
-            delim, strip_tabs = pending[0]
-            candidate = line.rstrip("\r\n")
-            if strip_tabs:
-                candidate = candidate.lstrip("\t")
-            if candidate == delim:
-                pending.pop(0)
+    while i < n:
+        ch = command[i]
+        # Inside single quotes: completely literal (no escapes, no comments, no heredocs, no line continuations).
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
             continue
-        kept.append(line)
-        code = _strip_comment(line)
-        for match in HEREDOC_START.finditer(code):
-            raw_delim = match.group(1) or match.group(2) or match.group(3)
-            delim = raw_delim.replace("\\", "")
-            strip_tabs = match.group(0).startswith("<<-")
-            pending.append((delim, strip_tabs))
-    return "".join(kept)
+
+        # Inside double quotes: handle escapes and POSIX `\\\n` continuation, never `#` comments or heredocs.
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                nxt = command[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                    i += 3
+                    continue
+                out.append(ch)
+                out.append(nxt)
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+
+        # Outside quotes: handle backslash escapes and line continuations.
+        if ch == "\\" and i + 1 < n:
+            nxt = command[i + 1]
+            if nxt == "\n":
+                # Line continuation preserves `at_word_start` verbatim.
+                i += 2
+                continue
+            if nxt == "\r" and i + 2 < n and command[i + 2] == "\n":
+                i += 3
+                continue
+            out.append(ch)
+            out.append(nxt)
+            at_word_start = False
+            i += 2
+            continue
+
+        if ch == "'":
+            in_single = True
+            at_word_start = False
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_double = True
+            at_word_start = False
+            out.append(ch)
+            i += 1
+            continue
+
+        # Unquoted `#` comment only when `at_word_start` is True (escaped `\;` or `foo\\\n` keeps it False).
+        if ch == "#" and at_word_start:
+            while i < n and command[i] != "\n":
+                i += 1
+            continue
+
+        # Unquoted heredoc operator `<<` / `<<-` (not `<<<`).
+        if ch == "<" and i + 1 < n and command[i + 1] == "<":
+            if i + 2 < n and command[i + 2] == "<":
+                out.append("<<<")
+                at_word_start = False
+                i += 3
+                continue
+            m = HEREDOC_START.match(command, i)
+            if m:
+                dm = HEREDOC_DELIM.match(command, m.end())
+                if dm:
+                    has_heredoc = True
+                    strip_tabs = bool(m.group(1))
+                    raw_delim = dm.group(0)
+                    is_quoted = any(q in raw_delim for q in ("'", '"', "\\"))
+                    unquoted = _words(raw_delim)
+                    delim = unquoted[0] if unquoted else raw_delim.replace("\\", "")
+                    pending_heredocs.append((delim, strip_tabs, is_quoted))
+                    out.append(command[i:dm.end()])
+                    at_word_start = False
+                    i = dm.end()
+                    continue
+
+        out.append(ch)
+        at_word_start = ch.isspace() or ch in ";|&()"
+        i += 1
+
+        # At newline outside quotes, consume any queued heredoc bodies (honoring Bash `\` continuation in unquoted heredocs).
+        if ch == "\n" and pending_heredocs:
+            continued = False
+            while pending_heredocs and i < n:
+                nl = command.find("\n", i)
+                line_end = n if nl == -1 else nl + 1
+                line = command[i:line_end]
+                i = line_end
+                delim, strip_tabs, is_quoted = pending_heredocs[0]
+                stripped_nl = line.rstrip("\r\n")
+                cand = stripped_nl.lstrip("\t") if strip_tabs else stripped_nl
+                if not continued and cand == delim:
+                    pending_heredocs.pop(0)
+                    continued = False
+                elif not is_quoted:
+                    trailing_bs = len(stripped_nl) - len(stripped_nl.rstrip("\\"))
+                    continued = (trailing_bs % 2) == 1
+                else:
+                    continued = False
+            at_word_start = True
+
+    return "".join(out), has_heredoc
 
 
 def _expand_known_vars(value: str, variables: dict[str, str]) -> str:
@@ -148,13 +238,48 @@ def _expand_known_vars(value: str, variables: dict[str, str]) -> str:
     return VAR_REF.sub(lambda m: variables.get(m.group(1) or m.group(2), m.group(0)), value)
 
 
-def _segments_with_ops(command: str) -> list[tuple[str, str]]:
-    """Split a command into `(preceding_operator, segment_text)` pairs at unquoted separators."""
-    pieces: list[tuple[str, str]] = []
+def _expand_word_fragments(raw: str, variables: dict[str, str] | None) -> tuple[str, str]:
+    """Return `(literal_word, expanded_word)` expanding `$VAR` ONLY in double-quoted or unquoted fragments.
+
+    Single-quoted fragments (`'$S'/f.md`, `--body-file='$S/f.md'`) and backslash-escaped `$` (`\\$S/f.md`, `"\\$S"`)
+    remain literal.
+    """
+    lit_pieces: list[str] = []
+    exp_pieces: list[str] = []
+    for single, double, escaped, plain in PART.findall(raw):
+        if double:
+            lit_pieces.append(DOUBLE_PIECE.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(0), double))
+            if variables:
+                exp_pieces.append(DOUBLE_PIECE.sub(
+                    lambda m: (
+                        m.group(1)
+                        if m.group(1) is not None
+                        else variables.get(m.group(2) or m.group(3), m.group(0))
+                    ),
+                    double,
+                ))
+            else:
+                exp_pieces.append(lit_pieces[-1])
+        elif single:
+            lit_pieces.append(single)
+            exp_pieces.append(single)
+        elif escaped:
+            lit_pieces.append(escaped)
+            exp_pieces.append(escaped)
+        else:
+            lit_pieces.append(plain)
+            exp_pieces.append(_expand_known_vars(plain, variables) if variables else plain)
+    return "".join(lit_pieces), "".join(exp_pieces)
+
+
+def _segments_with_ops(command: str) -> list[tuple[str, str, str]]:
+    """Split `command` into `(prev_op, segment_text, next_op)` triples at top-level unquoted separators.
+
+    Combines `&&`, `||`, and `|&`.
+    """
+    raw_items: list[tuple[str, str]] = []
     start, depth = 0, 0
     prev_op = ""
-    i = 0
-    n = len(command)
     tokens = list(SEGMENT_TOKEN.finditer(command))
     idx = 0
     while idx < len(tokens):
@@ -167,158 +292,250 @@ def _segments_with_ops(command: str) -> list[tuple[str, str]]:
         elif token in (";", "&", "|", "\n") and not depth:
             op = token
             end_pos = match.end()
-            # Combine `&&` and `||`
-            if token in ("&", "|") and idx + 1 < len(tokens) and tokens[idx + 1].start() == end_pos and tokens[idx + 1].group() == token:
-                op = token + token
-                idx += 1
-                end_pos = tokens[idx].end()
+            if idx + 1 < len(tokens) and tokens[idx + 1].start() == end_pos:
+                nxt = tokens[idx + 1].group()
+                if (token == "&" and nxt == "&") or (token == "|" and nxt in ("|", "&")):
+                    op = token + nxt
+                    idx += 1
+                    end_pos = tokens[idx].end()
             seg = command[start:match.start()]
             if seg.strip():
-                pieces.append((prev_op, seg))
-            prev_op = op
+                raw_items.append((prev_op, seg))
+                prev_op = op
+            elif op != "\n" or not prev_op:
+                # Preserve pending operator (`&&`, `||`, `|`, `|&`, `&`, `;`) across trailing newlines.
+                prev_op = op
             start = end_pos
         idx += 1
     tail = command[start:]
     if tail.strip():
-        pieces.append((prev_op, tail))
-    return pieces
+        raw_items.append((prev_op, tail))
+    result: list[tuple[str, str, str]] = []
+    for pos, (p_op, seg) in enumerate(raw_items):
+        n_op = raw_items[pos + 1][0] if pos + 1 < len(raw_items) else ""
+        result.append((p_op, seg, n_op))
+    return result
 
 
-def _invalidate_mutated_names(segment: str, variables: dict[str, str]) -> None:
-    """Pop any variable names assigned, appended, declared, or read in `segment`."""
-    raw_words = [m.group() for m in WORD.finditer(segment)]
-    if not raw_words:
-        return
-    words = _words(segment) or raw_words
-    head = words[0]
-    if head in ("export", "declare", "typeset", "local", "readonly"):
-        for w in words[1:]:
-            if w.startswith("-"):
-                continue
-            name = w.split("=", 1)[0].rstrip("+")
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
-                variables.pop(name, None)
-        return
-    if head in ("unset", "read"):
-        for w in words[1:]:
-            if not w.startswith("-") and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", w):
-                variables.pop(w, None)
-        return
-    for w in words:
-        m = ANY_MUTATION.match(w)
-        if m:
-            variables.pop(m.group("name"), None)
-
-
-def _var_assignments(command: str, limit: int) -> dict[str, str]:
-    """Safe static variable map from allowlisted env vars plus unconditional top-level assignments before `limit`.
-
-    Handles:
-    - Strips heredoc bodies and unquoted `#` comments.
-    - Drops any trailing env-prefix segment attached directly to `gh` (e.g. `S=/good gh pr create`).
-    - Invalidates previously known variables on dynamic reassignment (`S=$(...)`), `+=`, `declare`, `read`,
-      `unset`, or conditional assignments (`&&`, `||`, `|`) so stale values can never bypass the hook.
-    """
-    variables: dict[str, str] = {k: os.environ[k] for k in SAFE_ENV_VARS if k in os.environ}
-    raw_prefix = re.sub(r"\\\r?\n", " ", command[:limit])
-    prefix = _strip_heredocs(raw_prefix)
-    # Strip unquoted `# ...` comments line-by-line BEFORE splitting segments while preserving trailing newlines
-    # so `S=... # comment\ngh pr create` retains its newline separator.
-    prefix = "".join(
-        _strip_comment(line[:-1]) + "\n" if line.endswith("\n") else _strip_comment(line)
-        for line in prefix.splitlines(keepends=True)
-    )
-    segs = _segments_with_ops(prefix)
-    # If the slice right before `gh` does NOT end with a separator, the last segment is a per-command
-    # env prefix on `gh` itself (e.g. `S=/good gh pr create`), NOT a persistent assignment before `gh`.
-    stripped_prefix = prefix.rstrip(" \t")
-    if segs and stripped_prefix and stripped_prefix[-1] not in ";|&\n(":
-        segs = segs[:-1]
-
-    for prev_op, raw_seg in segs:
-        text = _strip_comment(raw_seg).strip()
-        if not text or text.startswith("("):
-            continue
-        is_conditional = prev_op in ("&&", "||", "|")
-        if is_conditional or "$(" in text or "`" in text:
-            _invalidate_mutated_names(text, variables)
-            continue
-        words = _words(text)
-        if not words:
-            continue
-        if words[0] == "unset":
-            for name in words[1:]:
-                if not name.startswith("-"):
-                    variables.pop(name, None)
-            continue
-        raw_words = [m.group() for m in WORD.finditer(text)]
-        assign_slice = words[1:] if words[0] == "export" else words
-        raw_slice = raw_words[1:] if words[0] == "export" else raw_words
-        if not assign_slice or len(assign_slice) != len(raw_slice):
-            _invalidate_mutated_names(text, variables)
-            continue
-        # Persistent assignment only when EVERY word is `NAME=VALUE` (never `S=/tmp other_cmd`).
-        # If any word is an append/mutation (`S+=/bad`, `declare`, `read`, etc.), invalidate mutated names.
-        if not all(ASSIGN_WORD.match(w) for w in assign_slice):
-            if words[0] in ("declare", "typeset", "local", "readonly", "read") or any(ANY_MUTATION.match(w) for w in assign_slice):
-                _invalidate_mutated_names(text, variables)
-            continue
-        for word, raw_word in zip(assign_slice, raw_slice):
-            m = ASSIGN_WORD.match(word)
-            assert m is not None
-            name, val = m.group("name"), m.group("raw")
-            raw_val = raw_word.split("=", 1)[1] if "=" in raw_word else ""
-            if not (raw_val.startswith("'") and raw_val.endswith("'")):
-                val = _expand_known_vars(val, variables)
-            if "$" in val or "`" in val:
-                variables.pop(name, None)
-            else:
-                variables[name] = val
-    return variables
-
-
-def _tokens_with_expansion(command: str, variables: dict[str, str] | None = None) -> list[tuple[str, str]] | None:
-    """Parse `command` into `(literal_word, var_expanded_word)` pairs, expanding `$VAR` ONLY in double-quoted
-    and unquoted fragments (never inside single quotes like `'$S'/f.md` or backslash escapes like `\\$S/f.md`)."""
+def _tokens_with_expansion(text: str, variables: dict[str, str] | None = None) -> list[tuple[str, str]] | None:
+    """Parse preprocessed shell text into `(literal_word, expanded_word)` pairs using `\\s*` spacing."""
     out: list[tuple[str, str]] = []
-    decommented = "\n".join(_strip_comment(line) for line in command.splitlines())
-    for _, seg in _segments_with_ops(decommented):
+    for _, seg, _ in _segments_with_ops(text):
         clean = seg.strip()
         if not clean:
             continue
-        index = SPACE.match(clean).end()
+        index = ANY_SPACE.match(clean).end()
         while index < len(clean):
             match = WORD.match(clean, index)
             if not match:
                 return None
-            raw = match.group()
-            lit_pieces = []
-            exp_pieces = []
-            for single, double, escaped, plain in PART.findall(raw):
-                if double:
-                    unesc = re.sub(r'\\([\\"])', r"\1", double)
-                    lit_pieces.append(unesc)
-                    if variables:
-                        # Respect escaped `\$` inside double quotes by expanding only unescaped `$VAR`/`${VAR}`.
-                        exp_pieces.append(re.sub(
-                            r'(?<!\\)(?:\\\\)*(\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*))',
-                            lambda m: m.group(0)[:-len(m.group(1))] + variables.get(m.group(2) or m.group(3), m.group(1)),
-                            unesc,
-                        ).replace(r"\$", "$"))
-                    else:
-                        exp_pieces.append(unesc.replace(r"\$", "$"))
-                elif single:
-                    lit_pieces.append(single)
-                    exp_pieces.append(single)
-                elif escaped:
-                    lit_pieces.append(escaped)
-                    exp_pieces.append(escaped)
-                else:
-                    lit_pieces.append(plain)
-                    exp_pieces.append(_expand_known_vars(plain, variables) if variables else plain)
-            out.append(("".join(lit_pieces), "".join(exp_pieces)))
-            index = SPACE.match(clean, match.end()).end()
+            out.append(_expand_word_fragments(match.group(), variables))
+            index = ANY_SPACE.match(clean, match.end()).end()
     return out
+
+
+def _strip_redirections(raw_words: list[str], words: list[str]) -> tuple[list[str], list[str], bool]:
+    """Remove shell redirection tokens (e.g. `2>/dev/null`, `> /dev/null`) from parallel word lists."""
+    rem_raw: list[str] = []
+    rem_words: list[str] = []
+    had_redir = False
+    i = 0
+    while i < len(raw_words):
+        rw = raw_words[i]
+        if REDIR_STANDALONE.match(rw):
+            had_redir = True
+            i += 2  # skip operator + target word
+            continue
+        if REDIR_ATTACHED.match(rw):
+            had_redir = True
+            i += 1
+            continue
+        rem_raw.append(rw)
+        rem_words.append(words[i])
+        i += 1
+    return rem_raw, rem_words, had_redir
+
+
+def _unwrap_group(text: str) -> str | None:
+    """If `text` is a `(...)` or `{...}` group (possibly with leading/trailing redirections), return its inner text."""
+    s = text.strip()
+    # Strip trailing unquoted redirections (e.g. `( ... ) >/dev/null 2>&1`).
+    while True:
+        trimmed = OUTPUT_REDIRECT.sub("", s).strip()
+        if trimmed == s:
+            break
+        s = trimmed
+    # Strip leading redirections (e.g. `>/dev/null ( ... )`).
+    s = re.sub(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?)[ \t]*(?:&[0-9-]+|[^\s;&|<>'\"`$()]+)[ \t]*", "", s)
+    if len(s) >= 2 and ((s[0] == "(" and s[-1] == ")") or (s[0] == "{" and s[-1] == "}")):
+        return s[1:-1].strip()
+    return None
+
+
+def _body_writing_subsegments(command: str) -> list[str]:
+    """Extract all body-writing `gh` subsegments, unwrapping outer `(...)` / `{...}` groups (even with redirections)."""
+    found: list[str] = []
+
+    def walk(chunk: str) -> None:
+        for seg in _segments(chunk):
+            stripped = seg.strip()
+            if not stripped:
+                continue
+            inner = _unwrap_group(stripped)
+            if inner and inner != stripped:
+                walk(inner)
+                continue
+            if _writes_description(stripped, command):
+                found.append(stripped)
+
+    preprocessed, _ = _preprocess_shell(command)
+    walk(preprocessed)
+    return found
+
+
+def _is_gh_invocation(rem_raw: list[str], rem_words: list[str]) -> bool:
+    """Whether a redirection-stripped command invokes `gh pr` or `gh api` (directly or via `env`/`command`/etc.)."""
+    idx = 0
+    while idx < len(rem_words):
+        w = rem_words[idx]
+        if Path(w).name == "gh":
+            return idx + 1 < len(rem_words) and rem_words[idx + 1] in ("pr", "api")
+        if w in GH_WRAPPERS:
+            idx += 1
+            while idx < len(rem_words) and (rem_words[idx].startswith("-") or UNQUOTED_ASSIGN.match(rem_raw[idx])):
+                idx += 1
+            continue
+        return False
+    return False
+
+
+def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str, dict[str, str], Path]]]:
+    """Walk preprocessed top-level segments in execution order for simple linear scripts.
+
+    Returns `(is_linear, targets)` where `targets` is a list of `(segment, variables_at_segment, dir_at_segment)`
+    for every body-writing `gh` segment. Uses a strict allowlist for variable tracking: any heredoc, control-flow
+    construct, pipeline, background job, subshell, command substitution, or non-allowlisted command clears or disables
+    variable tracking so expansion can never diverge from Bash.
+    """
+    preprocessed, has_heredoc = _preprocess_shell(command)
+    if has_heredoc:
+        # Never expand shell variables when any heredoc is present (heredoc bodies with links still pass via LINK/DECLARATION).
+        return False, []
+    segs = _segments_with_ops(preprocessed)
+    variables: dict[str, str] = {k: os.environ[k] for k in SAFE_ENV_VARS if k in os.environ}
+    cur_dir = cwd
+    targets: list[tuple[str, dict[str, str], Path]] = []
+    linear_ok = True
+    # Only allow assignments after `&&` if every earlier segment was an unconditional assignment/unset/cd.
+    prior_all_state_setup = True
+
+    def bail() -> None:
+        nonlocal linear_ok
+        linear_ok = False
+        variables.clear()
+
+    for prev_op, raw_seg, next_op in segs:
+        text = raw_seg.strip()
+        if not text:
+            continue
+
+        # Any pipeline, background job, or `||` branch means non-linear execution -> fail closed.
+        if prev_op in ("|", "|&", "&", "||") or next_op in ("|", "|&", "&", "||"):
+            bail()
+            continue
+
+        # Subshells, command substitutions, backticks, or brace groups -> fail closed.
+        if text.startswith("(") or "$(" in text or "`" in text or "{" in text.split() or "}" in text.split():
+            bail()
+            continue
+
+        raw_words = [m.group() for m in WORD.finditer(text)]
+        words = _words(text)
+        if not words or len(words) != len(raw_words):
+            bail()
+            continue
+
+        # Any control-flow keyword anywhere at word position (e.g. `if`, `for`, `then`, `{`, `}`, `f()`) -> fail closed.
+        if any(w in CONTROL_KEYWORDS or w.endswith("()") for w in words):
+            bail()
+            continue
+
+        rem_raw, rem_words, had_redir = _strip_redirections(raw_words, words)
+        if not rem_words:
+            variables.clear()
+            prior_all_state_setup = False
+            continue
+        head = rem_words[0]
+
+        # Allowlist 1: pure `unset`
+        if head == "unset":
+            if prev_op == "&&" and not prior_all_state_setup:
+                bail()
+                continue
+            for name in rem_words[1:]:
+                if not name.startswith("-"):
+                    variables.pop(name, None)
+            continue
+
+        # Allowlist 2: pure `cd` / `pushd`
+        if head in ("cd", "pushd", "popd"):
+            if head == "popd" or len(rem_words) != 2 or (prev_op == "&&" and not prior_all_state_setup):
+                bail()
+                continue
+            _, exp_dir = _expand_word_fragments(rem_raw[1], variables if linear_ok else None)
+            if exp_dir == "-" or "$" in exp_dir or "`" in exp_dir:
+                bail()
+                continue
+            cur_dir = cur_dir / _safe_expanduser(exp_dir)
+            continue
+
+        # Allowlist 3: pure top-level assignment (`[export] NAME=VAL ...`) with UNQUOTED `NAME=` and no redirections.
+        is_export = head == "export"
+        raw_slice = rem_raw[1:] if is_export else rem_raw
+        if not had_redir and raw_slice and all(UNQUOTED_ASSIGN.match(rw) for rw in raw_slice):
+            if prev_op == "&&" and not prior_all_state_setup:
+                # e.g. `false && S=/good`: conditional assignment after arbitrary command -> invalidate & bail.
+                bail()
+                continue
+            if not linear_ok:
+                continue
+            # Bash evaluates `export A=1 B=$A` arguments simultaneously before applying any assignment,
+            # whereas bare `A=1 B=$A` evaluates left-to-right.
+            eval_snapshot = dict(variables) if is_export else variables
+            for rw in raw_slice:
+                m = UNQUOTED_ASSIGN.match(rw)
+                assert m is not None
+                name, raw_val = m.group("name"), m.group("raw")
+                _, exp_val = _expand_word_fragments(raw_val, eval_snapshot)
+                if "$" in exp_val or "`" in exp_val:
+                    variables.pop(name, None)
+                else:
+                    variables[name] = exp_val
+            continue
+
+        # Allowlist 4: body-writing `gh` invocation (direct, redirected, or via `env`/`command`/etc.).
+        if _is_gh_invocation(rem_raw, rem_words):
+            if _writes_description(text, command):
+                targets.append((text, dict(variables) if linear_ok else {}, cur_dir))
+            prior_all_state_setup = False
+            continue
+
+        # Any other command (e.g. `printf -v`, `eval`, `source`, `read`, `F=plain 2>/dev/null`, `S=/good true`,
+        # `export S+=/bad`, `echo ...`) is outside the allowlist: clear tracked variables so arbitrary commands or
+        # builtins can never leave stale values behind. If it mutates shell state or looks like an unrecognized
+        # body-writing command, fail closed altogether.
+        if (
+            head in ("export", "declare", "typeset", "local", "readonly", "read")
+            or ANY_MUTATION.match(rem_raw[0])
+            or any("+=" in rw for rw in raw_slice)
+        ):
+            bail()
+            continue
+
+        variables.clear()
+        prior_all_state_setup = False
+
+    return linear_ok, targets
 
 
 def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
@@ -329,10 +546,12 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
     if argv is not None:
         token_pairs: list[tuple[str, str]] = [(tok, tok) for tok in argv]
     else:
-        parsed = _tokens_with_expansion(command, variables)
+        preprocessed, _ = _preprocess_shell(command)
+        parsed = _tokens_with_expansion(preprocessed, variables)
         if parsed is not None:
             token_pairs = parsed
         else:
+            # Never expand variables when quote provenance was lost on shlex fallback.
             try:
                 token_pairs = [(tok, tok) for tok in shlex.split(command, posix=True)]
             except ValueError:
@@ -374,50 +593,31 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
     return texts
 
 
-def _directory(command: str, cwd: Path, variables: dict[str, str] | None = None) -> Path:
-    """Where the gh call runs: the session directory, changed by each literal `cd DIR` before the first gh call.
-
-    Evaluates variable assignments in execution order up to each `cd` so later reassignments do not rewrite earlier `cd`s.
-    """
+def _directory(command: str, cwd: Path) -> Path:
+    """Where the gh call runs: the session directory, changed by each literal `cd DIR` before the first gh call."""
     first = min([match.start() for match in (PR_COMMAND.search(command), API_COMMAND.search(command)) if match] or [0])
     directory = cwd
     for match in CD.finditer(command, 0, first):
-        raw_dir = match.group("dir")
-        words = _words(raw_dir)
-        if not words or len(words) != 1 or "`" in words[0] or words[0] == "-":
+        words = _words(match.group("dir"))
+        if not words or len(words) != 1 or "$" in words[0] or "`" in words[0] or words[0] == "-":
             continue
-        target = words[0]
-        if "$" in target and not (raw_dir.startswith("'") and raw_dir.endswith("'")):
-            cd_limit = match.start() + (1 if command[match.start()] in ";|&\n(" else 0)
-            local_vars = _var_assignments(command, cd_limit) if variables is not None else {}
-            target = _expand_known_vars(target, local_vars)
-        if "$" in target:
-            continue
-        directory = directory / _safe_expanduser(target)
+        directory = directory / _safe_expanduser(words[0])
     return directory
 
 
-def _directories(command: str, cwd: Path, variables: dict[str, str] | None = None) -> list[Path]:
+def _directories(command: str, cwd: Path) -> list[Path]:
     """Where a relative body file may be read from, most likely first: after every literal `cd` before the gh call
     (0.5.2), after only the leading `cd DIR &&` or `cd DIR;` steps of the command, and the session directory (0.5.1).
     A shell scan cannot tell which `cd`s reach the call (subshells, comments, heredocs), so the hook accepts a body file
     found in any of them rather than block a command an earlier version allows."""
     leading, position = cwd, 0
     while match := LEADING_CD.match(command, position):
-        raw_dir = match.group("dir")
-        words = _words(raw_dir)
-        if not words or len(words) != 1 or "`" in words[0] or words[0] == "-":
+        words = _words(match.group("dir"))
+        if not words or len(words) != 1 or "$" in words[0] or "`" in words[0] or words[0] == "-":
             break
-        target = words[0]
-        if "$" in target and not (raw_dir.startswith("'") and raw_dir.endswith("'")):
-            cd_limit = match.start() + (1 if command[match.start()] in ";|&\n(" else 0)
-            local_vars = _var_assignments(command, cd_limit) if variables is not None else {}
-            target = _expand_known_vars(target, local_vars)
-        if "$" in target:
-            break
-        leading, position = leading / _safe_expanduser(target), match.end()
+        leading, position = leading / _safe_expanduser(words[0]), match.end()
     found: list[Path] = []
-    for directory in (_directory(command, cwd, variables), leading, cwd):
+    for directory in (_directory(command, cwd), leading, cwd):
         if directory not in found:
             found.append(directory)
     return found
@@ -529,8 +729,8 @@ def _rule(command: str, cwd: Path, argv: list[str] | None = None) -> str | None:
     if api and not re.search(r"\bbody\b", command):
         return None
     first = min([found.start() for found in (match, api) if found])
-    variables = _var_assignments(command, first) if argv is None else None
-    directory = _directory(command, cwd, variables)
+    linear_ok, linear_targets = _eval_linear_segments(command, cwd) if argv is None else (False, [])
+    directory = linear_targets[0][2] if (linear_ok and linear_targets) else _directory(command, cwd)
     if not _is_diversio(command, directory):
         return None
     # A heredoc body (`--body "$(cat <<'EOF' ...)"`, or `cat > body.md <<'EOF'` before the call) puts the body's lines in
@@ -539,9 +739,50 @@ def _rule(command: str, cwd: Path, argv: list[str] | None = None) -> str | None:
     if LINK.search(command) or DECLARATION.search(command) or WRITTEN_DECLARATION.search(command[:first]):
         return None
     unreadable: list[tuple[str, Path]] = []
-    for index, candidate in enumerate(_directories(command, cwd, variables)):
-        missing: list[tuple[str, Path]] = []
-        if any(has_transcript(text) for text in _bodies(command, candidate, argv, missing, variables)):
+    if linear_ok and linear_targets:
+        # Evaluate every body-writing `gh` segment independently against its own exact linear variable & cwd state,
+        # falling back across `_directories` (0.5.1/0.5.2 compatibility) while keeping exact `seg_vars`.
+        fallback_dirs = _directories(command, cwd)
+        for seg_text, seg_vars, seg_dir in linear_targets:
+            candidate_dirs = [seg_dir] + [d for d in fallback_dirs if d != seg_dir]
+            seg_unreadable: list[tuple[str, Path]] = []
+            matched = False
+            for idx, candidate in enumerate(candidate_dirs):
+                missing: list[tuple[str, Path]] = []
+                if any(has_transcript(text) for text in _bodies(seg_text, candidate, None, missing, seg_vars)):
+                    matched = True
+                    break
+                if not idx:
+                    seg_unreadable = missing
+            if not matched:
+                if seg_unreadable:
+                    name, path = seg_unreadable[0]
+                    return UNREADABLE.format(name=name, path=path, cwd=cwd)
+                return MESSAGE.format(script=Path(__file__).resolve().parent / "agent_session.py")
+        return None
+    fallback_dirs = _directories(command, cwd)
+    if argv is None:
+        sub_targets = _body_writing_subsegments(command)
+        if len(sub_targets) > 1:
+            for seg_text in sub_targets:
+                seg_unreadable: list[tuple[str, Path]] = []
+                matched = False
+                for idx, candidate in enumerate(fallback_dirs):
+                    missing = []
+                    if any(has_transcript(text) for text in _bodies(seg_text, candidate, None, missing, None)):
+                        matched = True
+                        break
+                    if not idx:
+                        seg_unreadable = missing
+                if not matched:
+                    if seg_unreadable:
+                        name, path = seg_unreadable[0]
+                        return UNREADABLE.format(name=name, path=path, cwd=cwd)
+                    return MESSAGE.format(script=Path(__file__).resolve().parent / "agent_session.py")
+            return None
+    for index, candidate in enumerate(fallback_dirs):
+        missing = []
+        if any(has_transcript(text) for text in _bodies(command, candidate, argv, missing, None)):
             return None
         if not index:
             unreadable = missing  # report paths from the most likely directory
