@@ -90,18 +90,25 @@ NON_EXEC_COMMANDS = frozenset({"echo", "printf", ":", "git"})
 SPECIAL_SHELL_VARS = frozenset({
     "IFS", "CDPATH", "OPTIND", "OPTARG", "RANDOM", "SRANDOM", "LINENO", "SECONDS",
     "EPOCHSECONDS", "EPOCHREALTIME", "SHLVL", "SUBSHELL", "HISTCMD", "EUID", "UID",
-    "PPID", "SHELLOPTS", "BASHOPTS", "PWD", "OLDPWD", "_", "PIPESTATUS", "FUNCNAME",
+    "PPID", "SHELLOPTS", "PWD", "OLDPWD", "_", "PIPESTATUS", "FUNCNAME",
     "DIRSTACK", "GROUPS", "GLOBIGNORE", "POSIXLY_CORRECT", "PATH", "HOME", "TMOUT",
-    "REPLY", "ENV", "HOSTTYPE", "OSTYPE", "MACHTYPE", "HOSTNAME",
+    "REPLY", "ENV", "HOSTTYPE", "OSTYPE", "MACHTYPE", "HOSTNAME", "LANG",
 })
 NON_BODY_PR_VERBS = frozenset({"view", "list", "status", "checks", "diff", "comment"})
+GH_VALUE_FLAGS = frozenset({
+    "--title", "-t", "--repo", "-R", "--base", "-B", "--head", "-H", "--header", "-q", "--jq",
+    "--template", "-T", "-m", "--milestone", "-a", "--assignee", "-l", "--label", "-r", "--reviewer",
+    "-p", "--project", "--hostname", "--cache", "-X", "--method", "--preview", "--add-label",
+    "--remove-label", "--add-assignee", "--remove-assignee", "--add-reviewer", "--remove-reviewer",
+    "--add-project", "--remove-project", "--remove-milestone", "--recover", "--input",
+})
 CONTROL_KEYWORDS = frozenset({"if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac", "function", "{", "}"})
 SAFE_BRACED_VAR = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 def _is_special_shell_var(name: str) -> bool:
     """Whether `name` is a Bash shell-managed, integer, dynamic, or readonly variable."""
-    return name in SPECIAL_SHELL_VARS or name.startswith(("BASH_", "COMP_", "HIST"))
+    return name in SPECIAL_SHELL_VARS or name.startswith(("BASH", "COMP_", "HIST", "LC_"))
 SAFE_ENV_VARS = ("HOME", "TMPDIR")
 ANY_SPACE = re.compile(r"\s*")
 
@@ -479,26 +486,42 @@ def _tokens_with_expansion(text: str, variables: dict[str, str] | None = None) -
     return out
 
 
-def _strip_redirections(raw_words: list[str], words: list[str]) -> tuple[list[str], list[str], bool]:
-    """Remove shell redirection tokens (e.g. `2>/dev/null`, `> /dev/null`) from parallel word lists."""
+def _strip_redirections(raw_words: list[str], words: list[str]) -> tuple[list[str], list[str], bool, bool]:
+    """Remove shell redirection tokens (e.g. `2>/dev/null`, `> /dev/null`) from parallel word lists.
+
+    Returns `(rem_raw, rem_words, had_redir, has_file_write_redir)` where `has_file_write_redir` is True
+    for any output redirection (`>`, `>>`, `<>`, `&>`, `&>>`) other than fd duplications (`2>&1`) or literal `/dev/null`.
+    """
     rem_raw: list[str] = []
     rem_words: list[str] = []
     had_redir = False
+    has_file_write_redir = False
     i = 0
     while i < len(raw_words):
         rw = raw_words[i]
-        if REDIR_STANDALONE.match(rw):
+        m_stand = REDIR_STANDALONE.match(rw)
+        if m_stand:
             had_redir = True
+            target_raw = raw_words[i + 1] if i + 1 < len(raw_words) else ""
+            if ">" in rw and not (rw.endswith(">&") and re.fullmatch(r"[0-9-]+", target_raw)):
+                if target_raw != "/dev/null":
+                    has_file_write_redir = True
             i += 2  # skip operator + target word
             continue
         if REDIR_ATTACHED.match(rw):
             had_redir = True
+            op_m = re.match(r"^(?:[0-9]*(?:>>?|<<-?|<<<?|<>|>&|<&)|&>>?)", rw)
+            op = op_m.group(0) if op_m else ""
+            target_raw = rw[len(op):]
+            if ">" in op and not (op.endswith(">&") and re.fullmatch(r"[0-9-]+", target_raw)):
+                if target_raw != "/dev/null":
+                    has_file_write_redir = True
             i += 1
             continue
         rem_raw.append(rw)
         rem_words.append(words[i])
         i += 1
-    return rem_raw, rem_words, had_redir
+    return rem_raw, rem_words, had_redir, has_file_write_redir
 
 
 def _unwrap_group(text: str) -> str | None:
@@ -563,12 +586,20 @@ def _is_unambiguously_non_body_gh(rem_raw: list[str], rem_words: list[str]) -> b
     return False
 
 
-def _has_unsafe_unquoted_var_arg(rem_raw: list[str], variables: dict[str, str]) -> bool:
-    """Whether any token in a `gh` segment has an unquoted `$VAR` that elides to empty, shifts flags (`-...`), or fails to expand."""
+def _has_unsafe_gh_var_arg(rem_raw: list[str], variables: dict[str, str]) -> bool:
+    """Whether any token in a `gh` segment uses a variable in a way that could shift flags, elide args, or hide `body=`."""
     for rw in rem_raw:
+        lit, exp = _expand_word_fragments(rw, variables)
         if any(plain and "$" in plain for _, _, _, plain in PART.findall(rw)):
-            _, exp = _expand_word_fragments(rw, variables)
             if not exp or "$" in exp or exp.startswith("-"):
+                return True
+        if exp != lit:
+            # Fail closed if a quoted or unquoted variable supplies a CLI flag (`--title`, `--body`), `body=` field, or `@file`.
+            if not rw.startswith("-") and exp.startswith("-"):
+                return True
+            if not lit.startswith("body=") and exp.startswith("body="):
+                return True
+            if not lit.startswith("@") and exp.startswith("@"):
                 return True
     return False
 
@@ -579,7 +610,7 @@ def _segment_writes_gh_body(seg: str, command: str) -> bool:
     words = _words(seg)
     if not words or len(words) != len(raw_words):
         return _writes_description(seg, command)  # fail closed if segment couldn't be tokenized cleanly
-    rem_raw, rem_words, _ = _strip_redirections(raw_words, words)
+    rem_raw, rem_words, _, _ = _strip_redirections(raw_words, words)
     if any(_has_unquoted_redir(rw) for rw in rem_raw):
         return _writes_description(seg, command)  # e.g. `gh>/dev/null pr edit 8 ...`
     start = 0
@@ -684,7 +715,7 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             bail()
             continue
 
-        rem_raw, rem_words, had_redir = _strip_redirections(raw_words, words)
+        rem_raw, rem_words, had_redir, has_file_write_redir = _strip_redirections(raw_words, words)
         if any(_has_unquoted_redir(rw) for rw in rem_raw):
             # Attached unquoted redirections like `cd>/dev/null`, `export>/dev/null`, `gh>/dev/null` -> fail closed.
             bail()
@@ -788,9 +819,17 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
         # Allowlist 4: direct `gh` invocation (or zero-flag `env gh` / `command gh`).
         gh_kind = _classify_gh_segment(rem_raw, rem_words)
         if gh_kind == "direct":
+            if has_file_write_redir:
+                # Output redirection on `gh` (e.g. `>"$F"`) opens/truncates before `gh` reads body files -> fail closed.
+                bail()
+                continue
+            if any(w == "--input" or w.startswith("--input=") for w in rem_words):
+                # `gh api --input` replaces `-F body=@...` with the input file -> fail closed.
+                bail()
+                continue
             if _writes_description(text, command):
-                if _has_unsafe_unquoted_var_arg(rem_raw, variables):
-                    # Unquoted empty or flag-shaped `$VAR` could shift `gh` argument boundaries -> fail closed.
+                if _has_unsafe_gh_var_arg(rem_raw, variables):
+                    # Variable expanding to empty, flag (`--title`, `--body`), or `body=` field -> fail closed.
                     bail()
                     continue
                 targets.append((text, dict(variables) if linear_ok else {}, cur_dir))
@@ -803,10 +842,10 @@ def _eval_linear_segments(command: str, cwd: Path) -> tuple[bool, list[tuple[str
             bail()
             continue
 
-        # Allowlist 5: harmless `echo` / `cat` prefix commands (e.g. `echo '$S/...'; S=...` or `cat <<< "note"`).
-        # Every other command (builtins like `printf -v`, `enable`, `eval`, `source`, wrappers like `timeout 10 gh`,
-        # `/usr/bin/env gh`, `bash -c`, etc.) fails closed so variable expansion never diverges from Bash.
-        if head in SAFE_PREFIX_COMMANDS and not _segment_writes_gh_body(text, command):
+        # Allowlist 5: harmless non-file-writing `echo` / `cat` prefix commands (e.g. `echo '$S/...'; S=...` or `cat <<< "note"`).
+        # Every other command (file-writing redirections like `cat plain.md >body.md`, builtins like `printf -v`, `enable`,
+        # `eval`, `source`, wrappers like `timeout 10 gh`, `/usr/bin/env gh`, `bash -c`, etc.) fails closed.
+        if not has_file_write_redir and head in SAFE_PREFIX_COMMANDS and not _segment_writes_gh_body(text, command):
             variables.clear()
             prior_all_state_setup = False
             continue
@@ -836,54 +875,95 @@ def _bodies(command: str, cwd: Path, argv: list[str] | None = None,
                 return []
     tokens = [t for _, t, _ in token_triples]
     home = variables.get("HOME") if variables is not None else os.environ.get("HOME")
-    texts = []
-    for index, (raw_tok, token, exp_token) in enumerate(token_triples):
+    texts: list[str] = []
+
+    def read_body_file(file_label: str, resolved_path: str | None) -> None:
+        if file_label == "-":
+            return
+        if resolved_path in (None, "", "-"):
+            if unreadable is not None:
+                unreadable.append((file_label, cwd / Path(file_label)))
+            return
+        path = cwd / Path(resolved_path)
+        try:
+            texts.append(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # missing, or not UTF-8 (UnicodeDecodeError)
+            if unreadable is not None:
+                unreadable.append((file_label, path))
+
+    def handle_api_field(flag_name: str, field_lit: str, field_exp: str) -> None:
+        if not field_lit.startswith("body="):
+            return
+        body_val = field_lit.split("=", 1)[1]
+        if flag_name in ("-F", "--field") and body_val.startswith("@") and body_val != "@-":
+            file_ref = body_val[1:]
+            exp_val = field_exp.split("=", 1)[1] if "=" in field_exp else body_val
+            resolved_ref = exp_val[1:] if exp_val.startswith("@") else ""
+            # Bash never tilde-expands after `@` or inside quotes, and `gh` opens the literal path.
+            read_body_file(file_ref, resolved_ref)
+        else:
+            texts.append(body_val)
+
+    index = 0
+    while index < len(token_triples):
+        raw_tok, token, exp_token = token_triples[index]
         following = tokens[index + 1] if index + 1 < len(tokens) else None
         following_raw = token_triples[index + 1][0] if index + 1 < len(token_triples) else None
         following_exp = token_triples[index + 1][2] if index + 1 < len(token_triples) else None
+
+        if token == "--":
+            break
+        # Known non-body value-taking flags consume their following argument so `--title --body-file="$G"` is not misread.
+        if token in GH_VALUE_FLAGS:
+            index += 2
+            continue
         if token in ("--body", "-b") and following is not None:
             texts.append(following)
-        elif token.startswith("--body="):
+            index += 2
+            continue
+        if token.startswith("--body="):
             texts.append(token.split("=", 1)[1])
-        elif token.startswith("body=") and index and tokens[index - 1] in ("-f", "-F", "--field", "--raw-field"):
-            body_val = token.split("=", 1)[1]
-            if tokens[index - 1] in ("-F", "--field") and body_val.startswith("@") and body_val != "@-":
-                file_ref = body_val[1:]
-                exp_val = exp_token.split("=", 1)[1] if "=" in exp_token else body_val
-                resolved_ref = exp_val[1:] if exp_val.startswith("@") else ""
-                if resolved_ref in ("", "-"):
-                    if unreadable is not None and file_ref != "-":
-                        unreadable.append((file_ref, cwd / Path(file_ref)))
-                else:
-                    # Bash never tilde-expands after `@` or inside quotes, and `gh` opens the literal path.
-                    path = cwd / Path(resolved_ref)
-                    try:
-                        texts.append(path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        if unreadable is not None:
-                            unreadable.append((file_ref, path))
-            else:
-                texts.append(body_val)
-        file = following if token in ("--body-file", "-F") and following is not None and not following.startswith("body=") else (
-            token.split("=", 1)[1] if token.startswith("--body-file=") else None)
-        resolved_file: str | None
-        if token in ("--body-file", "-F") and following_exp is not None:
-            resolved_file = _expand_tilde_if_unquoted(following_raw, following_exp, home) if following_raw is not None else following_exp
-        elif token.startswith("--body-file="):
-            resolved_file = exp_token.split("=", 1)[1]
-        else:
-            resolved_file = None
-        if file is not None and file != "-":
-            if resolved_file in (None, "", "-"):
-                if unreadable is not None:
-                    unreadable.append((file, cwd / Path(file)))
-            else:
-                path = cwd / Path(resolved_file)
-                try:
-                    texts.append(path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):  # missing, or not UTF-8 (UnicodeDecodeError)
-                    if unreadable is not None:
-                        unreadable.append((file, path))
+            index += 1
+            continue
+        if token.startswith("-b") and len(token) > 2:
+            texts.append(token[2:])
+            index += 1
+            continue
+        if token in ("-f", "-F", "--field", "--raw-field") and following is not None:
+            if following.startswith("body="):
+                handle_api_field(token, following, following_exp if following_exp is not None else following)
+            elif token == "-F":
+                resolved = _expand_tilde_if_unquoted(following_raw, following_exp, home) if (following_raw is not None and following_exp is not None) else following_exp
+                read_body_file(following, resolved)
+            index += 2
+            continue
+        if token == "--body-file" and following is not None:
+            resolved = _expand_tilde_if_unquoted(following_raw, following_exp, home) if (following_raw is not None and following_exp is not None) else following_exp
+            read_body_file(following, resolved)
+            index += 2
+            continue
+        if token.startswith("--body-file="):
+            read_body_file(token.split("=", 1)[1], exp_token.split("=", 1)[1])
+            index += 1
+            continue
+        # Attached field/body-file flags: `-Fplain.md`, `-Fbody=@plain.md`, `-fbody=plain`, `--field=body=plain`, `--raw-field=body=plain`.
+        if token.startswith(("--field=", "--raw-field=")):
+            flag_name, field_lit = token.split("=", 1)
+            field_exp = exp_token.split("=", 1)[1] if "=" in exp_token else field_lit
+            handle_api_field(flag_name, field_lit, field_exp)
+            index += 1
+            continue
+        if token.startswith(("-F", "-f")) and len(token) > 2:
+            flag_name = token[:2]
+            attached_lit = token[2:]
+            attached_exp = exp_token[2:] if exp_token.startswith(flag_name) else attached_lit
+            if attached_lit.startswith("body="):
+                handle_api_field(flag_name, attached_lit, attached_exp)
+            elif flag_name == "-F":
+                read_body_file(attached_lit, attached_exp)
+            index += 1
+            continue
+        index += 1
     return texts
 
 
