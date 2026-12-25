@@ -237,7 +237,7 @@
     {
       "name": "agent-session",
       "description": "Attach the redacted agent session transcript (prompts, replies, tool calls, subagents) to every Diversio PR via Internal Share, with a hook that blocks PR bodies without one.",
-      "version": "0.5.3",
+      "version": "0.5.4",
       "author": {
         "name": "Diversio Devs"
       },
@@ -248,7 +248,7 @@
     {
       "name": "rex-agents",
       "description": "Cross-harness peer discovery, messaging, spawning, parallel fan-out, subagent orchestration, and opt-in autonomous (--dangerous) launches for AI coding agents running in Rex.",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "author": {
         "name": "Diversio Devs"
       },
@@ -259,7 +259,7 @@
     {
       "name": "usability-benchmark",
       "description": "Make coding agents measure whether people can get their job done with what they build, not only whether tests pass: write a usability benchmark first, agree it with the human, try the real thing as a newcomer, and report an honest scoreboard within a stated time limit.",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "author": {
         "name": "Diversio Devs"
       },

@@ -2044,6 +2044,308 @@ class PrBodyAndHookTests(unittest.TestCase):
             for shape in shapes:
                 self.assertIsNone(check_pr_hook.decide(shape, Path(directory)), shape)
 
+    def test_hook_expands_static_shell_variables_for_body_files_and_cd(self):
+        repo = "--repo DiversioTeam/demo"
+        pulls = "repos/DiversioTeam/demo/pulls/7"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prs = root / "my prs"
+            prs.mkdir()
+            linked = prs / "f1.md"
+            linked.write_text(f"## Summary\n\nSee {self.LINK}\n", encoding="utf-8")
+            plain = prs / "plain.md"
+            plain.write_text("## Summary\n\nNo transcript link here.\n", encoding="utf-8")
+
+            # Happy paths: simple assignments, export, ${VAR}, chained static vars, spaces, cd "$S", gh api -F body=@"$S/..."
+            allowed = [
+                f'S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'export S="{root}" && gh pr create {repo} --title T --body-file "${{S}}/my prs/f1.md"',
+                f'S="{root}"; F="$S/my prs/f1.md"; gh pr create {repo} --title T -F "$F"',
+                f'S="{root}/nope"; S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{prs}"; cd "$S" && gh pr create {repo} --title T --body-file f1.md',
+                f'S="{root}"; gh api -X PATCH {pulls} -F body=@"$S/my prs/f1.md"',
+            ]
+            for cmd in allowed:
+                self.assertIsNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)
+
+            # Unhappy paths: MUST still block when resolved file has no transcript link
+            for cmd in (
+                f'S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/plain.md"',
+                f'S="{root}"; gh api -X PATCH {pulls} -F body=@"$S/my prs/plain.md"',
+            ):
+                reason = check_pr_hook.decide(cmd, Path("/nonexistent"))
+                self.assertIsNotNone(reason, cmd)
+                self.assertIn("needs its agent session transcript", reason)
+
+            # Unhappy path: missing expanded file reports the resolved path cleanly
+            missing_reason = check_pr_hook.decide(
+                f'S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/missing.md"',
+                Path("/nonexistent"),
+            )
+            self.assertIsNotNone(missing_reason)
+            self.assertIn(str(prs / "missing.md"), missing_reason)
+
+            # Adversarial unhappy paths: NEVER honor spoofing via heredoc, subshell, per-command env prefix,
+            # env prefix on gh itself, stale dynamic/conditional reassignment, unset variable,
+            # single-quoted literal '$S/...', post-gh assignment, command substitution `$(...)`,
+            # control-flow blocks, pipelines, background jobs, quoted assignments, quoted heredocs,
+            # comment line-continuations, or earlier non-target `gh` strings.
+            blocked = [
+                f"cat <<'EOF' > /dev/null\nS={root}\nEOF\ngh pr create {repo} --title T --body-file \"$S/my prs/f1.md\"",
+                f"cat <<E'O'F > /dev/null\nS={root}\nEOF\ngh pr create {repo} --title T --body-file \"$S/my prs/f1.md\"",
+                f'(S="{root}"; true) && gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}" true && gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"; S="{root}" gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; S+="/bad"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; export S+="/bad"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"; # ignored; S="{root}"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; gh pr create {repo} --title T --body-file \'$S\'/"my prs/f1.md"',
+                f'S="{root}"; gh pr create {repo} --title T --body-file=\'$S/my prs/f1.md\'',
+                f'S="{root}"; gh pr create {repo} --title T --body-file \\$S/"my prs/f1.md"',
+                f'S="{root}"; gh pr create {repo} --title T --body-file "\\$S/my prs/f1.md"',
+                f'S="{root}"; S="$(mktemp -d)"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"; false && S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; unset S; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; gh pr create {repo} --title T --body-file \'$S/my prs/f1.md\'',
+                f'gh pr create {repo} --title T --body-file "$S/my prs/f1.md"; S="{root}"',
+                f'S="$(printf "%s" "{root}")"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"\necho "running gh pr create"\nS="/bad"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"\ngh pr edit 7 {repo} --title "new"\nS="/bad"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"\nif false; then\n  S="{root}"\nfi\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; {{ S="/bad"; }}; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"; S="{root}" | cat; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"; S="{root}" & wait; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"; "S={root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"\necho "note: <<EOF"\nS="/bad"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"\n# note \\\nS="/bad"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"\n(echo hi\n) && gh pr create {repo} --title T --body-file \'$S/my prs/f1.md\'',
+                f'S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md" && gh pr edit 7 {repo} --body "plain"',
+                f'S="{root}"\nS="/bad" 2>/dev/null\ngh pr edit 7 {repo} -F "$S/my prs/f1.md"',
+                f'S="{root}"\n> /dev/null S="/bad"\ngh pr edit 7 {repo} -F "$S/my prs/f1.md"',
+                f'S="/bad"\ncat <<EOF >/dev/null\nx\\\nEOF\nS="{root}"\nEOF\ngh pr edit 7 {repo} -F "$S/my prs/f1.md"',
+                f'S="{root}"\n: foo\\\n#; S="/bad"\ngh pr edit 7 {repo} -F "$S/my prs/f1.md"',
+                f'S="/bad"\nfalse &&\nS="{root}"\ngh pr edit 7 {repo} -F "$S/my prs/f1.md"',
+                f'S="/bad"\nS="{root}" &\nwait\ngh pr edit 7 {repo} -F "$S/my prs/f1.md"',
+                f'gh pr edit 7 {repo} -F "{linked}"\n> /dev/null gh pr edit 8 {repo} -F "{plain}"',
+                f'gh pr edit 7 {repo} -F "{linked}"\n( gh pr edit 8 {repo} -F "{plain}" )',
+                f'( gh pr edit 7 {repo} -F "{linked}" && gh pr edit 8 {repo} -F "{plain}" )',
+                f'S="{root}"\ncat <<true >/dev/null\ntr\\\nue\nS="/bad"\ntrue\ngh pr edit 8 {repo} -F "$S/my prs/f1.md"',
+                f'S="{root}"; : foo\\;#; S="/bad"\ngh pr edit 8 {repo} -F "$S/my prs/f1.md"',
+                f'S="/bad"; export S="{root}" F="$S"\ngh pr edit 8 {repo} -F "$F/my prs/f1.md"',
+                f'S="{root}"; printf -v S "/bad"\ngh pr edit 8 {repo} -F "$S/my prs/f1.md"',
+                f'gh pr edit 7 {repo} -F "{linked}"\nenv gh pr edit 8 {repo} -F "{plain}"',
+                f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; env -u GH_DEBUG gh pr edit 8 {repo} -F "{plain}"',
+                f'S="{root}"; U="S"; unset "$U"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; unset "$UNKNOWN"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'( gh pr edit 7 {repo} -F "{linked}" &&\n  gh pr edit 8 {repo} -F "{plain}" ) >/dev/null',
+                f'S="/bad"\necho $\'a\\\'; S="{root}"; # \'\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"\ncd /nonexistent && S="{root}"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"\nunset EUID && S="{root}"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'f(){{\n  cd "{prs}"\n}}>/dev/null\nF="f1.md"\ngh pr create {repo} --title T --body-file "$F"',
+                f'S=("{root}"); gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+            ]
+            for cmd in blocked:
+                self.assertIsNotNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)
+
+            # Unquoted `$S` IFS word-splitting, globbing, `eval`/`source`/`.`/`builtin`/`command` stale cwd,
+            # wrapper `--chdir`, `cd -P`, and post-expansion / quoted / `@~` / modified-HOME tilde bypasses MUST block.
+            (prs / "plain.md --draft").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "[z]*.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "[p].md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "plain.md:--draft").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "[p]").mkdir()
+            (prs / "[p]" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "p").mkdir()
+            (prs / "p" / "f1.md").write_text("plain\n", encoding="utf-8")
+            (prs / "proj").mkdir()
+            (prs / "proj" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "~+").mkdir()
+            (prs / "~+" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "~+" / "sub").mkdir()
+            (prs / "~+" / "sub" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "001.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "-").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "1-2").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "=plain.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "f1$!.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "body").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "body.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            actual_dir = Path(directory) / "actual"
+            (actual_dir / "child").mkdir(parents=True)
+            (actual_dir / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            (prs / "symchild").symlink_to(actual_dir / "child")
+            (prs / "-P").mkdir()
+            (prs / "-P" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+            from unittest import mock
+            with mock.patch.dict(os.environ, {"HOME": str(prs)}):
+                cwd_blocked = [
+                    f'S="plain.md --draft"; gh pr create {repo} --title T --body-file $S',
+                    f'S="[z]*.md"; gh pr create {repo} --title T --body-file $S',
+                    f'S="."; gh pr create {repo} --title T --body-file "$S"/[p].md',
+                    f'IFS=:; S="plain.md:--draft"; gh pr create {repo} --title T --body-file $S',
+                    f'printf -v IFS ":"; S="plain.md:--draft"; gh pr create {repo} --title T --body-file $S',
+                    f'CDPATH=/other; cd proj; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'cd [p]; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'D="proj"; cd "$D" >/nonexistent/log; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'OPTIND=001; gh pr create {repo} --title T --body-file "$OPTIND.md"',
+                    f'BASHPID="f1"; gh pr create {repo} --title T --body-file "$BASHPID.md"',
+                    f'EUID=1 && S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                    f'cat "{plain}" >f1.md; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'echo "plain" >f1.md; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'F="f1.md"; gh pr edit 7 {repo} -F "$F" >"$F"',
+                    f'S="--title"; G="f1.md"; gh pr create {repo} "$S" --body-file="$G" --fill',
+                    f'S="--title"; B="--body"; G="f1.md"; gh pr create {repo} "$S" --body-file="$G" "$B" "plain"',
+                    f'S="body=plain"; G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -f "$S"',
+                    f'G="f1.md"; gh pr create {repo} --title --body-file="$G" --fill',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" -bplain',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" -F"{plain}"',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -fbody=plain',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" --field=body=plain',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" --input "{plain}"',
+                    f'F="1-2"; echo plain >&1-2; gh pr create {repo} --title T --body-file "$F"',
+                    f'S="title"; G="f1.md"; gh pr create {repo} --"$S" --body-file="$G" --fill',
+                    f'S="bplain"; G="f1.md"; gh pr edit 7 {repo} --body-file "$G" -"$S"',
+                    f'S="input"; G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" --"$S" "{plain}"',
+                    f'S="body=plain"; G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -f"$S"',
+                    f'S="body=plain"; G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" --field="$S"',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" --remove-milestone --body "plain"',
+                    f'G="f1.md"; gh pr create {repo} --title T --body-file "$G" -f --body "plain"',
+                    f'G="f1.md"; gh pr create {repo} --title T --body-file "$G" -dbplain',
+                    f'G="f1.md"; gh pr create {repo} --title T --body-file "$G" -fbplain',
+                    f'G="f1.md"; gh pr create {repo} -dt --body-file="$G" --fill',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -ifbody=plain',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" --body-file - < "{plain}"',
+                    f'G="f1.md"; S="-"; gh pr edit 7 {repo} --body-file "$G" --body-file "$S" < "{plain}"',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" --body-file ~+/plain.md',
+                    f'G="f1.md"; gh pr create {repo} --title"$UNDEF" --body-file="$G" --fill',
+                    f'G="f1.md"; gh pr create {repo} "${{UNDEF}}--title" --body-file="$G" --fill',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" --body"$UNDEF" "plain"',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -f "${{UNDEF}}body=plain"',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" --input"$UNDEF" "{plain}"',
+                    f'gh pr create {repo} --title T -F=plain.md',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -f=body=plain',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -F=body=@"{plain}"',
+                    f'gh pr create {repo} --title T -F "body=@f1.md"',
+                    f'gh pr create {repo} --title T -Fbody=@f1.md',
+                    f'S="f1"; X="$[S=1]"; gh pr create {repo} --title T --body-file "$S.md"',
+                    f'S="f1"; X=$[S=1]; gh pr create {repo} --title T --body-file "$S.md"',
+                    f'G="f1.md"; gh pr create {repo} --title"$!" --body-file="$G" --fill',
+                    f'G="f1.md"; gh pr edit 7 {repo} --body-file "$G" --body"$1" "plain"',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" -f "$!body=plain"',
+                    f'G="f1.md"; gh api -X PATCH {pulls} -F body=@"$G" --input"$!" "{plain}"',
+                    f'G="f1.md"; gh pr create {repo} --title "$@" --body-file="$G" --fill',
+                    f'S="f1"; gh pr create {repo} --title T --body-file "$S$!.md"',
+                    f'gh pr create {repo} --title T --body-file body\u00a0.md',
+                    f'gh pr create {repo} --title T --body-file f1.md\u00a0',
+                    f'S=proj\u00a0; gh pr create {repo} --title T --body-file "$S/f1.md"',
+                    f'S="{root}"\necho foo\u00a0#; S="/bad"\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                    f'gh pr edit 7 {repo} --add-label gh api -F "body=@f1.md"',
+                    f'S=f1\\\r\n\ngh pr create {repo} --title T --body-file "$S.md"',
+                    f'S="f1\\\r\n"; gh pr create {repo} --title T --body-file "$S.md"',
+                    f'gh pr create {repo} --title T --body-file body\\\r\n.md',
+                    f'gh pr edit 7 {repo} -F "{linked}"\ncat <<EOF\r\nhello\r\nEOF\r\ngh pr edit 8 {repo} -F "{plain}"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; gh pr edit 8 {repo} "-F" "{plain}"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; F="-F"; gh pr edit 8 {repo} $F "{plain}"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; V="create"; gh pr "$V" {repo} --title T --body "plain"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; EP="{pulls}"; gh api -X PATCH "$EP" -f body="plain"',
+                    f'S="f1.md"; gh pr create {repo} --title T --body-file ~+/"$S"',
+                    f'S="-"; gh pr create {repo} --title T --body-file "$S"',
+                    f'S=""; G="f1.md"; gh pr create {repo} --title $S --body-file="$G" --body "plain"',
+                    f'S="--title"; G="f1.md"; gh pr create {repo} $S --body-file="$G" --body "plain"',
+                    f'S=""; gh pr create {repo} --title "${{S:=plain}}" --body-file "${{S}}f1.md"',
+                    f'S=""; X="${{S:=plain}}"; gh pr create {repo} --title T --body-file "${{S}}f1.md"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; timeout 10 gh pr edit 8 {repo} -F "{plain}"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; /usr/bin/env gh pr edit 8 {repo} -F "{plain}"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; env "GH_DEBUG=0" gh pr edit 8 {repo} -F "{plain}"',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; bash -c \'gh pr edit 8 {repo} -F "{plain}"\'',
+                    f'cd>/dev/null /bad; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'export>/dev/null IFS=:; S="plain.md:--draft"; gh pr create {repo} --title T --body-file $S',
+                    f'S="{root}"; gh pr edit 7 {repo} -F "$S/my prs/f1.md"; gh>/dev/null pr edit 8 {repo} -F "{plain}"',
+                    f'S=~+; gh pr create {repo} --title T --body-file "$S/f1.md"',
+                    f'cd ~+/sub; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'cd symchild; cd ..; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'eval "cd /bad"; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'source ./script.sh; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'. ./script.sh; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'builtin cd /bad; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'command cd /bad; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'F="f1.md"; env --chdir=/bad gh pr create {repo} --title T --body-file "$F"',
+                    f'cd -P && F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'S="~"; gh pr create {repo} --title T --body-file "$S/f1.md"',
+                    f'S="~"; cd "$S"; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'S="~"; gh api -X PATCH {pulls} -F body=@"$S/f1.md"',
+                    f'gh api -X PATCH {pulls} -F body=@~/f1.md',
+                    f'HOME="/bad"; cd ~; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                ]
+                for cmd in cwd_blocked:
+                    self.assertIsNotNone(check_pr_hook.decide(cmd, prs), cmd)
+                with mock.patch.dict(os.environ, {"CDPATH": "/other"}):
+                    self.assertIsNotNone(
+                        check_pr_hook.decide(
+                            f'cd proj; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                            prs,
+                        )
+                    )
+                # Isolated dirs proving `S=""` never falls back to literal `./$S` and `unset HOME; ~/"$S"` never reads `./~/f1.md`.
+                isolated = Path(directory) / "isolated"
+                (isolated / "~").mkdir(parents=True)
+                (isolated / "~" / "f1.md").write_text(f"See {self.LINK}\n", encoding="utf-8")
+                (isolated / "$S").write_text(f"See {self.LINK}\n", encoding="utf-8")
+                self.assertIsNotNone(check_pr_hook.decide(f'S=""; gh pr create {repo} --title T --body-file "$S"', isolated))
+                self.assertIsNotNone(check_pr_hook.decide(f'unset HOME; S="f1.md"; gh pr create {repo} --title T --body-file ~/"$S"', isolated))
+                # Tilde checks from a dir without `f1.md` (while `HOME=prs` DOES contain `f1.md`),
+                # proving `~` never expands when quoted, after `@`, or produced by variable expansion.
+                home_blocked = [
+                    f'S="~"; gh pr create {repo} --title T --body-file "$S/f1.md"',
+                    f'S="~"; cd "$S"; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                    f'cd "~" && gh pr create {repo} --title T --body-file f1.md',
+                    f'S="~"; gh api -X PATCH {pulls} -F body=@"$S/f1.md"',
+                    f'gh api -X PATCH {pulls} -F body=@~/f1.md',
+                    f'HOME="/bad"; cd ~; F="f1.md"; gh pr create {repo} --title T --body-file "$F"',
+                ]
+                for cmd in home_blocked:
+                    self.assertIsNotNone(check_pr_hook.decide(cmd, Path(directory)), cmd)
+
+            # Here-string (<<<) must NOT swallow subsequent lines, trailing `#` comments work,
+            # unrelated single-quoted '$S/...' earlier in the command must NOT block double-quoted "$S/...",
+            # multi-line double-quoted strings containing `#`, heredoc lines ending in `\`,
+            # and non-gh commands mentioning `gh pr create` in quotes MUST still pass.
+            extra_allowed = [
+                f'cat <<< "note"\nS="{root}" # scratch dir\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'echo \'$S/my prs/f1.md\'; S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; gh pr create {repo} --title T --body-file="$S/my prs/f1.md"',
+                f'echo "Creating PR:\n# Details" && gh pr create {repo} --title T --body-file "{linked}" && echo "Done\nFooter"',
+                f'cat <<EOF >/dev/null\nkeep \\\nEOF\ngh pr create {repo} --title T --body-file "{linked}"',
+                f'git commit -m \'Explain gh pr create flags\' && gh pr create {repo} --title T --body-file "{linked}"',
+                f'(echo "running gh pr create") && gh pr create {repo} --title T --body-file "{linked}"',
+                f'echo "running gh pr create" | cat && gh pr create {repo} --title T --body-file "{linked}"',
+                f'F="{linked}"; gh pr create {repo} --title T --body-file "$F" 2>&1',
+                f'git checkout -- README.md && gh pr create {repo} --title T --body-file "{linked}"',
+                f'gh pr edit 7 {repo} --remove-milestone --body-file "{linked}"',
+                f'gh pr create {repo} --title T -f --body-file "{linked}"',
+                f'G="{linked}"; gh pr create {repo} --title "$UNDEF_TITLE" --body-file "$G"',
+                f'G="{linked}"; gh pr create {repo} --title "Cost: $5" --body-file "$G"',
+                f'gh api -X PATCH {pulls} -F draft=true -F body=@"{linked}"',
+                f'gh api -X PATCH {pulls} -Fdraft=true -F body=@"{linked}"',
+                f'gh api -X POST repos/DiversioTeam/demo/pulls -F title="T" -F head=feat -F base=main -F body=@"{linked}"',
+                f'cat <<EOF\r\nhello\r\nEOF\r\ngh pr create {repo} --title T --body-file "{linked}"',
+            ]
+            for cmd in extra_allowed:
+                self.assertIsNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)
+
+            # `cd ~-` must not crash expanduser() with RuntimeError
+            self.assertIsNotNone(check_pr_hook.decide(f"cd ~- && gh pr create {repo} --title T --body plain", Path(directory)))
+
+            # argv mode must NOT perform shell variable expansion even when $HOME points at a valid transcript dir
+            with mock.patch.dict(os.environ, {"HOME": str(prs)}):
+                self.assertIsNotNone(
+                    check_pr_hook.decide(
+                        f'gh pr create {repo} --title T --body-file "$HOME/f1.md"',
+                        Path("/nonexistent"),
+                        argv=["gh", "pr", "create", "--repo", "DiversioTeam/demo", "--title", "T", "--body-file", "$HOME/f1.md"],
+                    )
+                )
+
 
 class PublishTests(unittest.TestCase):
     """Real upload response parsing with synthetic storage; no Cloudflare or GitHub calls."""

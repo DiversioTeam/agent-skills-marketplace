@@ -49,9 +49,9 @@ rex-agents ask new:claude "Audit src/api.ts for race conditions." --headless --r
 rex-agents wait <request_id> --for 180
 rex-agents result <request_id>
 
-# 4. Multi-harness parallel fan-out (unfocused tiled tab by default, auto-closed on completion)
-rex-agents fanout --harnesses claude,codex,agy --read-only \
-  "Review our proposed schema migration for backwards-compatibility hazards."
+# 4. Multi-harness parallel fan-out (`--headless` for unattended one-shot reviews; omit for visible tiled tabs)
+rex-agents fanout --headless --harnesses claude,codex,agy --read-only \
+  "Review the manifest files in /path/to/clean-bundle/MANIFEST.md for backwards-compatibility hazards."
 
 # 5. Spawn a persistent peer (use --dangerous ONLY with explicit user confirmation!) & close leased panes
 rex-agents spawn claude --split right --read-only
@@ -62,7 +62,11 @@ rex-agents close --mine
 
 ## Permission Modes & Autonomous (`--dangerous`) Launches
 
-1. **Reviews, audits, and research → always `--read-only`.** Never request `--dangerous` for read-only work.
+1. **Reviews, audits, and research → always `--read-only` (and `--headless` for unattended one-shot critiques).** Never request `--dangerous` for read-only work.
+   - **Never blindfold a file-reader-only peer:** whenever a read-only peer is told not to run shell/glob commands, embed the exact manifest of every file path in the prompt and tell it to stop with `BLOCKED: <path>` after 2 failed reads instead of guessing filenames.
+   - **Antigravity (`agy`) headless safety:** tell `agy` to use only its file reader (`read_file`), do not touch `.git`, and prefer a `.git`-free staged folder — a single refused shell command or `.git` read denial cancels the entire turn. Treat any cancelled or empty-output run as a capability failure rather than a valid review.
+   - **Remote Pi preflight:** verify the target host has a configured Pi provider before spawning Pi panes remotely.
+   - **15-second startup check on background runs:** confirm booted peers are working (`rex-agents list --json`, `rex-agents wait <request_id> --for 15`, or stderr progress) rather than waiting blindly on a stalled pane.
 2. **Parallel write/test workers → guide and ask the user once before using `--dangerous`.**
    - When spawning multiple write-capable agents (for example 2–5 parallel workers that need to edit files or run tests), default interactive permission prompts will pause every pane and defeat unattended parallelism.
    - Before passing `--dangerous`, always run `rex-agents adapters --json` to inspect each harness's effective `capabilities.dangerousMode` flags, then **ask the user once** to confirm launching those harnesses with those exact flags (skip the extra confirmation only if the user has already explicitly authorized those effective permission/sandbox changes in the current request).
