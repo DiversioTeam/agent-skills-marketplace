@@ -222,8 +222,12 @@ def _var_assignments(command: str, limit: int) -> dict[str, str]:
     variables: dict[str, str] = {k: os.environ[k] for k in SAFE_ENV_VARS if k in os.environ}
     raw_prefix = re.sub(r"\\\r?\n", " ", command[:limit])
     prefix = _strip_heredocs(raw_prefix)
-    # Strip unquoted `# ...` comments line-by-line BEFORE splitting segments so `# ignored; S=/good` never leaks.
-    prefix = "\n".join(_strip_comment(line) for line in prefix.splitlines())
+    # Strip unquoted `# ...` comments line-by-line BEFORE splitting segments while preserving trailing newlines
+    # so `S=... # comment\ngh pr create` retains its newline separator.
+    prefix = "".join(
+        _strip_comment(line[:-1]) + "\n" if line.endswith("\n") else _strip_comment(line)
+        for line in prefix.splitlines(keepends=True)
+    )
     segs = _segments_with_ops(prefix)
     # If the slice right before `gh` does NOT end with a separator, the last segment is a per-command
     # env prefix on `gh` itself (e.g. `S=/good gh pr create`), NOT a persistent assignment before `gh`.
