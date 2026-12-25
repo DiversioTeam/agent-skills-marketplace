@@ -185,6 +185,7 @@ You wrote the tasks, ran them and marked them, so your own "all clean" is weak e
 - **Both directions.** A check must reject a wrong, partial or empty result, and accept a right one reached another way. If it misjudges, fix it and take back every result it gave.
 - **People.** Say "14 of 20 tasks in agent tries", never "users can". Never answer a survey for anyone. As soon as a main job works, ask your human for a few people who do that job. Watch without helping, and ask what they expected, what happened and how they know. What they trip over becomes a task, and stays open until people confirm the fix.
 - "Failed" and "not checked" are good answers. A made-up pass is the only bad one.
+- **Read-only artifact/screenshot review helpers:** if you use an outside read-only agent (no shell or glob) to critique saved screenshots or design artifacts, always pass the exact list of every file path in its prompt, stage a `.git`-free folder when running Antigravity (a denied `.git` read cancels the turn), and instruct it: *"Do not guess filenames. After 2 missing-file errors, stop and reply `BLOCKED: <path>`. Quote one visible piece of text from every file you open."* Discard any critique that opens fewer files than listed or omits proof-of-sight. A file or screenshot review is **never** a usability try and never earns a scoreboard mark.
 
 ## 7. What changes with the kind of product
 

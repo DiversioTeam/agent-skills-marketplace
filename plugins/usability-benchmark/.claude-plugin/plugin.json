@@ -1,6 +1,6 @@
 {
   "name": "usability-benchmark",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Make coding agents measure whether people can get their job done with what they build, not only whether tests pass: write a usability benchmark first, agree it with the human, try the real thing as a newcomer, and report an honest scoreboard within a stated time limit.",
   "author": {
     "name": "Diversio Devs"

@@ -2044,6 +2044,86 @@ class PrBodyAndHookTests(unittest.TestCase):
             for shape in shapes:
                 self.assertIsNone(check_pr_hook.decide(shape, Path(directory)), shape)
 
+    def test_hook_expands_static_shell_variables_for_body_files_and_cd(self):
+        repo = "--repo DiversioTeam/demo"
+        pulls = "repos/DiversioTeam/demo/pulls/7"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prs = root / "my prs"
+            prs.mkdir()
+            linked = prs / "f1.md"
+            linked.write_text(f"## Summary\n\nSee {self.LINK}\n", encoding="utf-8")
+            plain = prs / "plain.md"
+            plain.write_text("## Summary\n\nNo transcript link here.\n", encoding="utf-8")
+
+            # Happy paths: simple assignments, export, ${VAR}, chained static vars, spaces, cd "$S", gh api -F body=@"$S/..."
+            allowed = [
+                f'S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'export S="{root}" && gh pr create {repo} --title T --body-file "${{S}}/my prs/f1.md"',
+                f'S="{root}"; F="$S/my prs/f1.md"; gh pr create {repo} --title T -F "$F"',
+                f'S="{root}/nope"; S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{prs}"; cd "$S" && gh pr create {repo} --title T --body-file f1.md',
+                f'S="{root}"; gh api -X PATCH {pulls} -F body=@"$S/my prs/f1.md"',
+            ]
+            for cmd in allowed:
+                self.assertIsNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)
+
+            # Unhappy paths: MUST still block when resolved file has no transcript link
+            for cmd in (
+                f'S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/plain.md"',
+                f'S="{root}"; gh api -X PATCH {pulls} -F body=@"$S/my prs/plain.md"',
+            ):
+                reason = check_pr_hook.decide(cmd, Path("/nonexistent"))
+                self.assertIsNotNone(reason, cmd)
+                self.assertIn("needs its agent session transcript", reason)
+
+            # Unhappy path: missing expanded file reports the resolved path cleanly
+            missing_reason = check_pr_hook.decide(
+                f'S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/missing.md"',
+                Path("/nonexistent"),
+            )
+            self.assertIsNotNone(missing_reason)
+            self.assertIn(str(prs / "missing.md"), missing_reason)
+
+            # Adversarial unhappy paths: NEVER honor spoofing via heredoc, subshell, per-command env prefix,
+            # env prefix on gh itself, stale dynamic/conditional reassignment, unset variable,
+            # single-quoted literal '$S/...', post-gh assignment, or command substitution `$(...)`.
+            blocked = [
+                f"cat <<'EOF' > /dev/null\nS={root}\nEOF\ngh pr create {repo} --title T --body-file \"$S/my prs/f1.md\"",
+                f'(S="{root}"; true) && gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}" true && gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"; S="{root}" gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; S="$(mktemp -d)"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="/bad"; false && S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; unset S; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'S="{root}"; gh pr create {repo} --title T --body-file \'$S/my prs/f1.md\'',
+                f'gh pr create {repo} --title T --body-file "$S/my prs/f1.md"; S="{root}"',
+                f'S="$(printf "%s" "{root}")"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+            ]
+            for cmd in blocked:
+                self.assertIsNotNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)
+
+            # Here-string (<<<) must NOT swallow subsequent lines, trailing `#` comments work,
+            # and unrelated single-quoted '$S/...' earlier in the command must NOT block double-quoted "$S/...".
+            extra_allowed = [
+                f'cat <<< "note"\nS="{root}" # scratch dir\ngh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+                f'echo \'$S/my prs/f1.md\'; S="{root}"; gh pr create {repo} --title T --body-file "$S/my prs/f1.md"',
+            ]
+            for cmd in extra_allowed:
+                self.assertIsNone(check_pr_hook.decide(cmd, Path("/nonexistent")), cmd)
+
+            # `cd ~-` must not crash expanduser() with RuntimeError
+            self.assertIsNotNone(check_pr_hook.decide(f"cd ~- && gh pr create {repo} --title T --body plain", Path(directory)))
+
+            # argv mode must NOT perform shell variable expansion
+            self.assertIsNotNone(
+                check_pr_hook.decide(
+                    f'gh pr create {repo} --title T --body-file "$HOME/f1.md"',
+                    Path("/nonexistent"),
+                    argv=["gh", "pr", "create", "--repo", "DiversioTeam/demo", "--title", "T", "--body-file", "$HOME/f1.md"],
+                )
+            )
+
 
 class PublishTests(unittest.TestCase):
     """Real upload response parsing with synthetic storage; no Cloudflare or GitHub calls."""
