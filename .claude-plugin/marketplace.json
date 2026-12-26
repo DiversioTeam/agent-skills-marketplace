@@ -247,8 +247,8 @@
     },
     {
       "name": "rex-agents",
-      "description": "Cross-harness peer discovery, messaging, spawning, parallel fan-out, subagent orchestration, and opt-in autonomous (--dangerous) launches for AI coding agents running in Rex.",
-      "version": "0.2.1",
+      "description": "Cross-harness peer discovery, messaging, spawning, parallel fan-out, named accounts, moving a conversation to another account, other machines, subagent orchestration, and opt-in autonomous (--dangerous) launches for AI coding agents running in Rex.",
+      "version": "0.7.0",
       "author": {
         "name": "Diversio Devs"
       },
