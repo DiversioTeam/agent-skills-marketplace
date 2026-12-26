@@ -1,6 +1,6 @@
 # Built-In Harness Adapters & Capabilities (`rex-agents`)
 
-Run `rex-agents adapters` to see installed harnesses and effective interactive `--dangerous` flags, or `rex-agents adapters --json` to inspect full capabilities and both interactive and headless `--dangerous` flags on the current machine. Run `rex-agents doctor` to check Rex connectivity and binary/skill installation status.
+Run `rex-agents adapters` to see installed harnesses and effective interactive `--dangerous` flags, or `rex-agents adapters --json` to inspect full capabilities and both interactive and headless `--dangerous` flags on the current machine. Run `rex-agents doctor` to check connectivity, pane delivery and local binary and skill installation. With `--host <label>`, the delivery probe targets the selected Rex server. Check `rex.deliverySupported` in JSON. A healthy server still requires a ready harness editor.
 
 | Adapter ID | Display Name | OSC 7501 Status | Structured Transcript | Headless Mode | Enforced `--read-only` | Autonomous `--dangerous` (Opt-In) | Subagents |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -8,8 +8,8 @@ Run `rex-agents adapters` to see installed harnesses and effective interactive `
 | `codex` | Codex | Native | JSONL (`~/.codex/sessions/.../rollout-*.jsonl`, root-thread filtered) | `codex exec --json -` | Yes (`-s read-only` / `--sandbox read-only`) | `--dangerously-bypass-approvals-and-sandbox` | Yes |
 | `agy` | Antigravity CLI | Native | Dual JSONL (`transcript.jsonl` + `transcript_full.jsonl` dereferencing) | `agy --output-format json -p` | Yes (`--mode plan`) | `--dangerously-skip-permissions` | Yes (`invoke_subagent`) |
 | `pi` | Pi (`@earendil-works/pi-coding-agent`) | Native (`1.7+`) | Tree JSONL (`parentId` active-leaf walk) + optional Pi registry extension | `pi -p --no-session` | Yes (`--tools read,grep,find,ls --exclude-tools edit,write,bash`) | `--approve` (built-in tools already run without per-call prompts) | Yes (`pi-subagents`) |
-| `opencode` | OpenCode | Native | Uses reply-file drop contract | `opencode run --format json` | Advisory | Config / `REX_AGENTS_DANGEROUS_ARGS_OPENCODE` | Yes |
-| `aider` | Aider | None (screen classifier) | Shared markdown (uses reply-file drop contract) | `aider --no-auto-commits --message` | Advisory (`--chat-mode ask --no-auto-commits`) | `--yes-always` | No |
+| `opencode` | OpenCode | Native when present, otherwise editor checks | Marked screen reply | `opencode run --format json` | Advisory | Headless 1.4.0+ uses `--dangerously-skip-permissions`, otherwise config or `REX_AGENTS_DANGEROUS_ARGS_OPENCODE` | Yes |
+| `aider` | Aider | None (screen classifier) | Marked screen reply | `aider --no-auto-commits --message` | Advisory (`--chat-mode ask --no-auto-commits`) | `--yes-always` | No |
 
 ## Overriding `--dangerous` Flags (Future-Proofing)
 
@@ -45,6 +45,7 @@ Any engineer can register an additional CLI harness locally without editing `@di
   "binaryNames": ["acme"],
   "envOverrideVar": "ACME_CLI_PATH",
   "interactiveArgs": ["session"],
+  "promptPrefix": "acme>",
   "readOnlyArgs": ["--read-only"],
   "dangerousArgs": ["--auto-approve"],
   "dangerousModeSummary": "Auto-approves tool executions via `--auto-approve`.",
@@ -56,3 +57,5 @@ Any engineer can register an additional CLI harness locally without editing `@di
   "supportsSubagents": false
 }
 ```
+
+Validate with `rex-agents adapters --check FILE --json`. Check `installed` and `warnings` separately. Confirm two completed requests against a dedicated pane, including one resumed with `wait`. A local HERDR guest can call the CLI. Only target the receiving agent’s direct Rex block. Never send to an outer multiplexer by focus.
